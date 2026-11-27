@@ -499,7 +499,7 @@ async function installOnly(){
   }catch(err){ toast("安装失败: " + err.message); }
 }
 async function newProject(){
-  const kind = prompt("类型: app 或 tweak", "app");
+  const kind = prompt("类型: app / plugin（插件 dylib）/ tweak", "app");
   if(!kind) return;
   const name = prompt("项目名（字母开头，字母数字下划线）", "MyApp");
   if(!name) return;

@@ -3,8 +3,8 @@
 # xcp —— XCPad 命令行（设备端）
 #
 #   xcp doctor              环境体检（真编译一个 hello 验证链路）
-#   xcp new <名字> [app|tweak]   从模板建项目
-#   xcp build [目录]        编译（app 出 ipa，tweak 出 deb）
+#   xcp new <名字> [app|plugin|tweak]   从模板建项目
+#   xcp build [目录]        编译（app 出 ipa，plugin 出 dylib，tweak 出 deb）
 #   xcp run   [目录]        编译 + 安装
 #   xcp install <文件>      安装 .ipa(TrollStore 优先) / .deb / .app
 #   xcp list                列出项目
@@ -88,7 +88,8 @@ EOF
 # ---------------------------------------------------------------------------
 cmd_new() {
   name="${1:-}"; kind="${2:-app}"
-  [ -n "$name" ] || die "用法: xcp new <名字> [app|tweak]"
+case "$kind" in app|plugin|tweak) ;; *) die "类型只有 app / plugin / tweak" ;; esac
+  [ -n "$name" ] || die "用法: xcp new <名字> [app|plugin|tweak]"
   echo "$name" | grep -qE '^[A-Za-z][A-Za-z0-9_]*$' || die "名字只能用字母数字下划线，字母开头"
   [ -d "$TPL/$kind" ] || die "没有模板 $TPL/$kind（先跑 install/04-runtime.sh）"
   mkdir -p "$ROOT"

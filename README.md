@@ -126,7 +126,7 @@ uicache -p /var/jb/Applications/XCPad.app
 
 - **命令**：弹个输入框，跟 SSH 里一样跑一条，输出进调试区（顺手做自检：`clang --version`、`ls /var/mobile/XCPad`）。
 - **日志**：调试区现在有标题条（`调试区 · 构建输出`）+「清空 / 收起」，空的时候写一行提示，不再是一块黑。
-- 状态栏右下角有版本号（`v0.4-ui2`），**装了新包先认这个**，对不上就是没装上。
+- 状态栏右下角有版本号（`v0.7-plugin`），**装了新包先认这个**，对不上就是没装上。
 
 三条自检命令（哪条挂了一眼就知道挂在哪）：
 
@@ -171,6 +171,7 @@ xcp-serve stop
 
 xcp doctor                # 体检
 xcp new MyApp app         # 建 App 工程（→ IPA）
+xcp new MyPlugin plugin   # 建 插件工程（→ dylib，注入用）
 xcp new MyTweak tweak     # 建 Tweak 工程（→ deb）
 xcp build MyApp           # 编译
 xcp run MyApp             # 编译 + 安装
@@ -182,7 +183,32 @@ xcp sdk                   # 看可用 SDK
 产物：
 
 - App：`build/MyApp.ipa`（`Payload/MyApp.app` + `PkgInfo` = `APPL????`，`python3 ipa.py` 打包，不依赖 `zip`）
+- 插件：`build/MyPlugin.dylib`（`clang -dynamiclib` + `ldid -S` 签好）
 - Tweak：`packages/*.deb`（`make package`，rootless 布局）
+
+## A4.5 插件（dylib）：视频里那条「打包插件」的路
+
+参考视频 [BV1SvRxBdEEA](https://www.bilibili.com/video/BV1SvRxBdEEA/)（Xcode 打包插件）：建 dylib target → 写 `+load`/constructor 弹窗 → Build 出 `libTestDYLIB.dylib` → AirDrop 到手机注入。XCPad 现在把这一套搬到 iPad 上，一步不少：
+
+1. **新建 → 「插件（dylib → 注入/打包）」** → 起名，比如 `HelloPlugin`
+2. 打开 `main.m`：默认就是 `__attribute__((constructor))` + 2 秒后弹「插件已加载」，跟视频同一个验证点
+3. **▶ 构建** → `build/HelloPlugin.dylib`（已签名；`-install_name @executable_path/HelloPlugin.dylib`）
+4. **产物页**（左栏「文件 / 问题 / 产物」切到第三个）→ 点那一行就出分享面板 → **AirDrop 到手机** 或 存到「文件」
+5. 让它真生效，三选一：
+   - **越狱机**：App 里点「安装」→ `HelloPlugin.dylib` + `Filter.plist` 落到 `/var/jb/Library/MobileSubstrate/DynamicLibraries/`，重启目标 App
+   - **TrollFools**：把 dylib 直接喂给它，选目标 App
+   - **deb**：`XCP_PACKAGE_DEB=1 sh xc_build.sh` → `build/HelloPlugin.deb`，`dpkg -i`
+
+`Filter.plist` 里的 `Bundles` 改成要注入的 App 的 bundle id（默认 `com.apple.mobilesafari` 只是举例）。
+
+命令行等价：
+
+```sh
+xcp new HelloPlugin plugin
+cd /var/mobile/XCPad/HelloPlugin && sh xc_build.sh   # → build/HelloPlugin.dylib
+```
+
+装不上的排查顺序和 App 一样：`ldid -e build/HelloPlugin.dylib`（签名/权限）、`file build/HelloPlugin.dylib`（必须是 Mach-O arm64 而不是 mac 的）、`Filter.plist` 的 bundle id 对不对。
 
 ## A5. 装到桌面的三条路（实测有效顺序）
 

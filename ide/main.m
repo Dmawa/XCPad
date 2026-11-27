@@ -32,7 +32,7 @@ static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
 static NSString *const XCJB       = @"/var/jb";                  // rootless 根
-static NSString *const XCVer      = @"v0.6-ui4";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.7-plugin";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -205,6 +205,80 @@ static NSString *XCBuiltinBuildSH(void) {
            "  echo '错误: 没有 python3 或 ipa.py，打不了包'; exit 1\n"
            "fi\n"
            "echo \"OK: $PWD/build/$NAME.ipa\"\n";
+}
+
+// 插件（dylib）内置模板：界面里新建「插件」时用，模板目录没了也照样能建
+static NSString *XCBuiltinPluginMain(void) {
+    return @"// 插件（dylib）：注入目标 App 后 2 秒弹窗\n"
+           "#import <UIKit/UIKit.h>\n"
+           "\n"
+           "static UIWindow *XCPluginKeyWindow(void) {\n"
+           "    UIWindow *key = nil;\n"
+           "    if (@available(iOS 13.0, *)) {\n"
+           "        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {\n"
+           "            if (![sc isKindOfClass:[UIWindowScene class]]) continue;\n"
+           "            for (UIWindow *w in ((UIWindowScene *)sc).windows) {\n"
+           "                if (w.isKeyWindow) { key = w; break; }\n"
+           "            }\n"
+           "            if (key) break;\n"
+           "        }\n"
+           "    }\n"
+           "    if (!key) key = [UIApplication sharedApplication].keyWindow;\n"
+           "    return key;\n"
+           "}\n"
+           "\n"
+           "__attribute__((constructor)) static void XCPluginLoad(void) {\n"
+           "    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),\n"
+           "                   dispatch_get_main_queue(), ^{\n"
+           "        UIViewController *host = XCPluginKeyWindow().rootViewController;\n"
+           "        if (!host) return;\n"
+           "        NSLog(@\"[__APPNAME__] 已注入\");\n"
+           "        UIAlertController *ac =\n"
+           "            [UIAlertController alertControllerWithTitle:@\"__APPNAME__ 插件已加载\"\n"
+           "                                                message:@\"这是内容\\nby XCPad\"\n"
+           "                                         preferredStyle:UIAlertControllerStyleAlert];\n"
+           "        [ac addAction:[UIAlertAction actionWithTitle:@\"确定\"\n"
+           "                                               style:UIAlertActionStyleCancel\n"
+           "                                             handler:nil]];\n"
+           "        [host presentViewController:ac animated:YES completion:nil];\n"
+           "    });\n"
+           "}\n";
+}
+
+static NSString *XCBuiltinPluginBuildSH(void) {
+    return @"#!/bin/sh\n"
+           "set -e\ncd \"$(dirname \"$0\")\"\n"
+           "NAME=__APPNAME__\nARCH=${ARCH:-arm64}\nMIN=__MINIOS__\nSDK=${SDK:-}\n"
+           "for c in \"$SDK\" /usr/share/SDKs/iPhoneOS.sdk /var/jb/opt/theos/sdks/iPhoneOS$MIN.sdk; do [ -n \"$c\" ] && [ -d \"$c\" ] && SDK=$c && break; done\n"
+           "[ -n \"$SDK\" ] && [ -d \"$SDK\" ] || SDK=$(ls -d /var/jb/opt/theos/sdks/iPhoneOS*.sdk 2>/dev/null | head -1)\n"
+           "[ -n \"$SDK\" ] && [ -d \"$SDK\" ] || { echo '错误: 找不到 iPhoneOS.sdk'; exit 1; }\n"
+           "CLANG=${CLANG:-/var/jb/usr/bin/clang}\nLDID=${LDID:-/var/jb/usr/bin/ldid}\n"
+           "[ -x \"$CLANG\" ] || CLANG=clang\n[ -x \"$LDID\" ] || LDID=ldid\n"
+           "echo \"== SDK  : $SDK\"\n"
+           "echo \"== 插件 $NAME ($ARCH / iOS $MIN)\"\n"
+           "rm -rf build\nmkdir -p build\n"
+           "\"$CLANG\" -target \"$ARCH-apple-ios$MIN\" -isysroot \"$SDK\" -fobjc-arc -fblocks -O2 -I. \\\n"
+           "  $(ls *.m 2>/dev/null) -dynamiclib \\\n"
+           "  -install_name \"@executable_path/$NAME.dylib\" \\\n"
+           "  -framework Foundation -framework UIKit \\\n"
+           "  -o \"build/$NAME.dylib\"\n"
+           "if [ -f entitlements.plist ]; then \"$LDID\" -Sentitlements.plist \"build/$NAME.dylib\" 2>/dev/null || \"$LDID\" -S \"build/$NAME.dylib\" || true; else \"$LDID\" -S \"build/$NAME.dylib\" || true; fi\n"
+           "chmod 755 \"build/$NAME.dylib\"\n"
+           "echo \"OK: $PWD/build/$NAME.dylib\"\n";
+}
+
+static NSString *XCBuiltinPluginFilter(void) {
+    return @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+           "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+           "<plist version=\"1.0\">\n<dict>\n"
+           "  <key>Filter</key>\n"
+           "  <dict>\n"
+           "    <key>Bundles</key>\n"
+           "    <array>\n"
+           "      <string>com.apple.mobilesafari</string>\n"
+           "    </array>\n"
+           "  </dict>\n"
+           "</dict>\n</plist>\n";
 }
 
 static NSString *XCBuiltinTweakMakefile(void) {
@@ -490,13 +564,14 @@ typedef void (^XCDoneBlock)(int status);
 @property (nonatomic, strong) UILabel *tabLbl;       // 当前文件标签
 @property (nonatomic, strong) UILabel *crumbLbl;     // 右侧面包屑
 @property (nonatomic, strong) UILabel *statusRight;  // 右侧：路线 / SDK
-@property (nonatomic, assign) NSInteger navTab;      // 0 文件 1 问题
+@property (nonatomic, assign) NSInteger navTab;      // 0 文件 1 问题 2 产物
 @property (nonatomic, strong) NSMutableArray<UIButton *> *segBtns;
 
 @property (nonatomic, copy)   NSString *listDir;      // 左侧当前目录
 @property (nonatomic, copy)   NSString *openFile;     // 当前文件绝对路径
 @property (nonatomic, copy)   NSString *projectRoot;  // 当前项目根
 @property (nonatomic, strong) NSMutableArray<NSString *> *rows;   // 列表显示项
+@property (nonatomic, strong) NSMutableArray<NSString *> *rowPaths;  // 产物页：每行对应的绝对路径
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *problems;
 @property (nonatomic, copy)   NSString *buildArch;      // 传给 xc_build.sh 的 ARCH
 @property (nonatomic, copy)   NSString *routeChoice;    // a 原生 / b TheosLab / auto
@@ -550,6 +625,8 @@ typedef void (^XCDoneBlock)(int status);
 - (BOOL)createProject:(NSString *)name kind:(NSString *)kind error:(NSError **)error;
 - (BOOL)writeBuiltinProject:(NSString *)name kind:(NSString *)kind at:(NSString *)dst error:(NSError **)error;
 - (void)alertTitle:(NSString *)t message:(NSString *)m;
+- (void)loadProducts;
+- (void)sharePath:(NSString *)path;
 
 @end
 
@@ -563,6 +640,7 @@ typedef void (^XCDoneBlock)(int status);
     XCInitRoots();
 
     self.rows      = [NSMutableArray array];
+    self.rowPaths  = [NSMutableArray array];
     self.problems  = [NSMutableArray array];
     self.btns      = [NSMutableArray array];
     self.listDir   = XCRootDir;
@@ -610,7 +688,7 @@ typedef void (^XCDoneBlock)(int status);
     self.navHead.backgroundColor = XCNavHead();
     [self.view addSubview:self.navHead];
 
-    self.seg = [[UISegmentedControl alloc] initWithItems:@[@"文件", @"问题"]];
+    self.seg = [[UISegmentedControl alloc] initWithItems:@[@"文件", @"问题", @"产物"]];
     self.seg.selectedSegmentIndex = 0;
     self.seg.backgroundColor = [UIColor colorWithRed:0.1059 green:0.1059 blue:0.1216 alpha:1];
     if (@available(iOS 13.0, *)) self.seg.selectedSegmentTintColor = XCBar2();
@@ -835,7 +913,7 @@ typedef void (^XCDoneBlock)(int status);
     hline.frame = CGRectMake(0, toolH - 1, W, 1);
 
     self.navHead.frame = CGRectMake(0, bodyTop, sideW, navHeadH);
-    self.seg.frame = CGRectMake((sideW - 132) * 0.5, (navHeadH - 24) * 0.5, 132, 24);
+    self.seg.frame = CGRectMake((sideW - 168) * 0.5, (navHeadH - 24) * 0.5, 168, 24);
     UIButton *rl = (UIButton *)[self.navHead viewWithTag:9201];
     rl.frame = CGRectMake(sideW - 28, (navHeadH - 22) * 0.5, 22, 22);
     self.sectLbl.frame = CGRectMake(10, bodyTop + navHeadH, sideW - 20, sectH);
@@ -892,6 +970,7 @@ typedef void (^XCDoneBlock)(int status);
 
 - (void)reloadList {
     [self.rows removeAllObjects];
+    [self.rowPaths removeAllObjects];
 
     // 问题页：直接把 diagnostics 列出来
     if (self.navTab == 1) {
@@ -905,6 +984,12 @@ typedef void (^XCDoneBlock)(int status);
         self.sectLbl.text = [NSString stringWithFormat:@"ISSUES  %lu",
                              (unsigned long)self.problems.count];
         [self.list reloadData];
+        return;
+    }
+
+    // 产物页：build/ 和 packages/ 里的 ipa / deb / dylib / app，按时间倒序
+    if (self.navTab == 2) {
+        [self loadProducts];
         return;
     }
 
@@ -988,6 +1073,16 @@ typedef void (^XCDoneBlock)(int status);
     }
     NSString *name = self.rows[(NSUInteger)indexPath.row];
 
+    if (self.navTab == 2) {
+        cell.textLabel.numberOfLines = 1;
+        cell.textLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+        cell.textLabel.text = name;
+        BOOL hint = [self isHintRow:name];
+        cell.textLabel.textColor = hint ? XCDim2() : XCText();
+        cell.backgroundColor = XCNav();
+        return cell;
+    }
+
     if (self.navTab == 1) {
         cell.textLabel.text = name;
         cell.textLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
@@ -1021,6 +1116,13 @@ typedef void (^XCDoneBlock)(int status);
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSString *name = self.rows[(NSUInteger)indexPath.row];
     if ([self isHintRow:name]) return;
+
+    if (self.navTab == 2) {
+        if ((NSUInteger)indexPath.row < self.rowPaths.count) {
+            [self sharePath:self.rowPaths[(NSUInteger)indexPath.row]];
+        }
+        return;
+    }
 
     if (self.navTab == 1) {
         if ((NSUInteger)indexPath.row < self.problems.count) {
@@ -1194,6 +1296,11 @@ typedef void (^XCDoneBlock)(int status);
                                          handler:^(UIAlertAction *a) {
         [weakSelf promptProjectNameFor:@"app"];
     }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"插件（dylib → 注入/打包）"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) {
+        [weakSelf promptProjectNameFor:@"plugin"];
+    }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Tweak（Theos/Logos → deb）"
                                            style:UIAlertActionStyleDefault
                                          handler:^(UIAlertAction *a) {
@@ -1212,7 +1319,9 @@ typedef void (^XCDoneBlock)(int status);
                                                                  message:@"只允许字母、数字、下划线，字母开头"
                                                           preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = (kind.length && [kind isEqualToString:@"tweak"]) ? @"MyTweak" : @"MyApp";
+        if ([kind isEqualToString:@"tweak"]) tf.placeholder = @"MyTweak";
+        else if ([kind isEqualToString:@"plugin"]) tf.placeholder = @"MyPlugin";
+        else tf.placeholder = @"MyApp";
         tf.autocorrectionType = UITextAutocorrectionTypeNo;
         tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
     }];
@@ -1328,6 +1437,10 @@ typedef void (^XCDoneBlock)(int status);
         files[@"Makefile"] = XCBuiltinTweakMakefile();
         files[@"control"]  = XCBuiltinTweakControl();
         files[@"Tweak.xm"] = XCBuiltinTweakXm();
+    } else if ([kind isEqualToString:@"plugin"]) {
+        files[@"main.m"]      = XCBuiltinPluginMain();
+        files[@"xc_build.sh"] = XCBuiltinPluginBuildSH();
+        files[@"Filter.plist"] = XCBuiltinPluginFilter();
     } else {
         files[@"main.m"]             = XCBuiltinAppMain();
         files[@"Info.plist"]         = XCBuiltinAppInfoPlist();
@@ -1340,6 +1453,62 @@ typedef void (^XCDoneBlock)(int status);
                            encoding:NSUTF8StringEncoding error:error]) return NO;
     }
     return YES;
+}
+
+// 产物页数据：项目里能装的、能分享的东西
+- (void)loadProducts {
+    NSString *root = self.projectRoot;
+    NSMutableArray<NSDictionary *> *hits = [NSMutableArray array];
+    if (root) {
+        NSArray<NSString *> *dirs = @[ [root stringByAppendingPathComponent:@"build"],
+                                       [root stringByAppendingPathComponent:@"packages"],
+                                       root ];
+        for (NSString *d in dirs) {
+            for (NSString *nm in XCList(d)) {
+                if ([nm hasPrefix:@"."]) continue;
+                BOOL ok = [nm hasSuffix:@".ipa"] || [nm hasSuffix:@".deb"] ||
+                          [nm hasSuffix:@".dylib"] || [nm hasSuffix:@".app"];
+                if (!ok) continue;
+                NSString *full = [d stringByAppendingPathComponent:nm];
+                NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:full error:NULL];
+                NSDate *date = a[NSFileModificationDate] ?: [NSDate dateWithTimeIntervalSince1970:0];
+                unsigned long long sz = [a[NSFileSize] unsignedLongLongValue];
+                [hits addObject:@{@"path" : full, @"name" : nm, @"date" : date, @"size" : @(sz)}];
+            }
+        }
+    }
+    [hits sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
+        return [y[@"date"] compare:x[@"date"]];
+    }];
+    for (NSDictionary *h in hits) {
+        unsigned long long sz = [h[@"size"] unsignedLongLongValue];
+        NSString *human = (sz >= 1024ULL * 1024ULL)
+            ? [NSString stringWithFormat:@"%.1f MB", (double)sz / (1024.0 * 1024.0)]
+            : [NSString stringWithFormat:@"%.0f KB", (double)sz / 1024.0];
+        [self.rows addObject:[NSString stringWithFormat:@"%@   %@", h[@"name"], human]];
+        [self.rowPaths addObject:h[@"path"]];
+    }
+    if (self.rows.count == 0) {
+        [self.rows addObject:@"（还没有产物）"];
+        [self.rows addObject:@" 点上面「▶ 构建」先编一次"];
+    }
+    self.sectLbl.text = [NSString stringWithFormat:@"PRODUCTS  %lu", (unsigned long)hits.count];
+    self.titleLbl.text = [NSString stringWithFormat:@"%@  ·  产物", XCVer];
+    [self.list reloadData];
+}
+
+// 产物点一下就能 AirDrop 到手机 / 存到「文件」
+- (void)sharePath:(NSString *)path {
+    if (!XCExists(path)) { [self flash:@"产物不见了，重新构建一次"]; return; }
+    NSURL *u = [NSURL fileURLWithPath:path];
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[u]
+                                                                    applicationActivities:nil];
+    if (vc.popoverPresentationController) {
+        vc.popoverPresentationController.sourceView = self.view;
+        vc.popoverPresentationController.sourceRect =
+            CGRectMake(self.view.bounds.size.width * 0.5, 60, 1, 1);
+    }
+    [self presentViewController:vc animated:YES completion:nil];
 }
 
 - (void)alertTitle:(NSString *)t message:(NSString *)m {
@@ -1417,6 +1586,7 @@ typedef void (^XCDoneBlock)(int status);
         if (status == 0) {
             [self2 logLine:@"✓ 构建成功" color:[UIColor systemGreenColor]];
             self2.status.text = @"构建成功";
+            [self2 reloadList];
             if (self2.pendingInstall) {
                 self2.pendingInstall = NO;
                 [self2 doInstall];
@@ -1471,7 +1641,8 @@ typedef void (^XCDoneBlock)(int status);
     NSDate *bestDate = nil;
     for (NSString *d in dirs) {
         for (NSString *name in XCList(d)) {
-            if (!([name hasSuffix:@".deb"] || [name hasSuffix:@".ipa"] || [name hasSuffix:@".app"])) continue;
+            if (!([name hasSuffix:@".deb"] || [name hasSuffix:@".ipa"] ||
+                  [name hasSuffix:@".app"] || [name hasSuffix:@".dylib"])) continue;
             NSString *full = [d stringByAppendingPathComponent:name];
             NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:full error:NULL];
             NSDate *date = a[NSFileModificationDate];
@@ -1486,7 +1657,24 @@ typedef void (^XCDoneBlock)(int status);
     NSString *ent = [root stringByAppendingPathComponent:@"entitlements.plist"];
     NSString *script = nil;
 
-    if ([best hasSuffix:@".deb"]) {
+    if ([best hasSuffix:@".dylib"]) {
+        // 插件：塞进越狱注入目录，配同名 Filter.plist
+        NSString *base = [[best lastPathComponent] stringByDeletingPathExtension];
+        NSString *filter = [root stringByAppendingPathComponent:@"Filter.plist"];
+        NSString *cpFilter = XCExists(filter)
+            ? [NSString stringWithFormat:@"cp %@ \"$D/%@.plist\"\n", XCQ(filter), base]
+            : @"";
+        script = [NSString stringWithFormat:
+            @"export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
+            @"set -e\n"
+            @"D=/var/jb/Library/MobileSubstrate/DynamicLibraries\n"
+            @"mkdir -p \"$D\"\n"
+            @"cp %@ \"$D/%@.dylib\"\n"
+            @"%@"
+            @"chmod 755 \"$D/%@.dylib\"\n"
+            @"echo '✓ 插件已放进注入目录，重启目标 App 生效'\n"
+            @"echo \"   $D\"\n", XCQ(best), base, cpFilter, base];
+    } else if ([best hasSuffix:@".deb"]) {
         script = [NSString stringWithFormat:
             @"export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
             @"set -e\n"
