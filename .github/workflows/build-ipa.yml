@@ -80,7 +80,7 @@ jobs:
           cp -R tools/web "$APP/tools/web"
           chmod -R 0755 "$APP/templates" "$APP/tools"
           test -f "$APP/templates/app/xc_build.sh"       || { echo "✗ app 模板没进包"; exit 1; }
-test -f "$APP/templates/plugin/xc_build.sh"    || { echo "✗ plugin 模板没进包"; exit 1; }
+          test -f "$APP/templates/plugin/xc_build.sh"    || { echo "✗ plugin 模板没进包"; exit 1; }
           test -f "$APP/templates/tweak/Makefile"   || { echo "✗ tweak 模板没进包"; exit 1; }
           test -f "$APP/tools/ipa.py"               || { echo "✗ ipa.py 没进包"; exit 1; }
           du -sh "$APP/templates" "$APP/tools"
@@ -117,8 +117,8 @@ test -f "$APP/templates/plugin/xc_build.sh"    || { echo "✗ plugin 模板没�
           unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/templates/app/xc_build.sh' \
             || { echo "✗ ipa 里没有模板，装上去新建项目会失败"; exit 1; }
           unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/templates/plugin/xc_build.sh' \
-  || { echo '✗ IPA 里没有 plugin 模板'; exit 1; }
-unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/tools/ipa.py' \
+            || { echo "✗ IPA 里没有 plugin 模板"; exit 1; }
+          unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/tools/ipa.py' \
             || { echo "✗ ipa 里没有 ipa.py，构建打不了包"; exit 1; }
           echo "✓ 包结构 OK（无 dSYM）"
           echo "SHA256: $(shasum -a 256 XCPad.ipa | awk '{print $1}')"
