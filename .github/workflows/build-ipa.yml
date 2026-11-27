@@ -43,6 +43,11 @@ jobs:
                 -framework UIKit -framework Foundation -framework QuartzCore \
                 -o build/XCPad.app/XCPad
           lipo -info build/XCPad.app/XCPad
+          # -g 会让 clang 在 .app 里丢一个 dSYM，别打包进去
+          if [ -d build/XCPad.app/XCPad.dSYM ]; then
+            mv build/XCPad.app/XCPad.dSYM build/XCPad.dSYM
+            echo "dSYM 已移出 .app"
+          fi
 
       - name: 确认产物真是 iOS 二进制（不是 macOS / 不是模拟器）
         run: |
@@ -87,6 +92,12 @@ jobs:
           zip -qry XCPad.ipa Payload
           unzip -l XCPad.ipa | head -20
           unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/XCPad' || { echo "✗ 包结构不对"; exit 1; }
+          if unzip -l XCPad.ipa | grep -q 'XCPad.dSYM'; then
+            echo "✗ .app 里混进了 dSYM"; exit 1
+          fi
+          unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/Info.plist' || { echo "✗ 缺 Info.plist"; exit 1; }
+          unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/PkgInfo' || { echo "✗ 缺 PkgInfo"; exit 1; }
+          echo "✓ 包结构 OK（无 dSYM）"
           echo "SHA256: $(shasum -a 256 XCPad.ipa | awk '{print $1}')"
           ls -lh XCPad.ipa
 
