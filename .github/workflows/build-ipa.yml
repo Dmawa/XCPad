@@ -44,23 +44,24 @@ jobs:
                 -o build/XCPad.app/XCPad
           lipo -info build/XCPad.app/XCPad
 
-      - name: 确认产物真是 iOS 二进制（不是 macOS）
+      - name: 确认产物真是 iOS 二进制（不是 macOS / 不是模拟器）
         run: |
           set -euxo pipefail
           BIN=build/XCPad.app/XCPad
           file "$BIN"
-          # LC_BUILD_VERSION 里 platform 必须是 IOS。装不上时 90% 是这里错了。
-          otool -l "$BIN" | grep -A5 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_IPHONEOS' || true
-          if otool -l "$BIN" | grep -q 'platform MACOS'; then
-            echo "✗ 编成了 macOS 二进制，-target 写错了"
-            exit 1
-          fi
-          if ! otool -l "$BIN" | grep -qE 'platform IOS|LC_VERSION_MIN_IPHONEOS'; then
-            echo "✗ 没有 iOS 平台标记"
-            exit 1
-          fi
+          # otool 打的是数字：1=macOS 2=iOS 3=tvOS 4=watchOS 6=Mac Catalyst 7=iOS 模拟器
+          # 装不上时 90% 是这里不对，所以硬卡 2。
+          otool -l "$BIN" | grep -A5 LC_BUILD_VERSION || true
+          PLAT="$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f && $1=="platform"{print $2; exit}')"
+          echo "platform=$PLAT"
+          [ "$PLAT" = "2" ] || { echo "✗ platform=$PLAT，不是 iOS(2)：-target 写错或编成了模拟器"; exit 1; }
+          MINOS="$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f && $1=="minos"{print $2; exit}')"
+          echo "minos=$MINOS"
           # 必须链到 UIKit，否则装上去是白屏
           otool -L "$BIN" | grep -q UIKit.framework || { echo "✗ 没链 UIKit"; exit 1; }
+          # 必须真的有 UIApplicationMain（证明是 App 而不是空壳）
+          nm -u "$BIN" | grep -q UIApplicationMain || { echo "✗ 没引用 UIApplicationMain"; exit 1; }
+          echo "✓ arm64 / iOS $MINOS / UIKit / UIApplicationMain 全齐"
 
       - name: 组装 .app + 签名
         run: |
