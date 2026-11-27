@@ -27,11 +27,12 @@ extern char **environ;
 // ---------------------------------------------------------------------------
 // 路径常量
 // ---------------------------------------------------------------------------
-static NSString *const XCRootDir  = @"/var/mobile/XCPad";        // 所有项目
+static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App 自己 Documents
+static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
 static NSString *const XCJB       = @"/var/jb";                  // rootless 根
-static NSString *const XCVer      = @"v0.4-ui2";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.5-ui3";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -112,6 +113,27 @@ static NSString *XCResolvedToolsDir(void) {
     NSString *a = XCAppResource(@"tools");
     if (a) return a;
     return XCIsDir(@"/var/jb/opt/xcpad/tools") ? @"/var/jb/opt/xcpad/tools" : nil;
+}
+
+// 项目根：/var/mobile/XCPad 能写就用它（越狱 App 才有权限）；
+// 写不了退到 App 自己的 Documents/XCPad（TrollStore 沙盒形态也能用）
+static void XCInitRoots(void) {
+    if (XCRootDir) return;
+    NSString *shared = @"/var/mobile/XCPad";
+    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *local = docs.length ? [docs stringByAppendingPathComponent:@"XCPad"] : nil;
+
+    XCEnsureDir(shared);
+    if (access(shared.fileSystemRepresentation, W_OK) == 0) {
+        XCRootDir = shared; gRootNote = @"shared"; return;
+    }
+    if (local) {
+        XCEnsureDir(local);
+        if (access(local.fileSystemRepresentation, W_OK) == 0) {
+            XCRootDir = local; gRootNote = @"sandbox"; return;
+        }
+    }
+    XCRootDir = shared; gRootNote = @"readonly";
 }
 
 static NSString *XCReadText(NSString *p) {
@@ -367,6 +389,7 @@ typedef void (^XCDoneBlock)(int status);
 @property (nonatomic, strong) UIView *vline;         // 左右分栏竖线
 @property (nonatomic, assign) BOOL consoleVisible;
 @property (nonatomic, assign) BOOL consoleHasOutput;
+@property (nonatomic, assign) BOOL checkedOnce;
 @property (nonatomic, assign) BOOL dirty;
 @property (nonatomic, assign) BOOL building;
 @property (nonatomic, assign) BOOL pendingInstall;
@@ -401,6 +424,7 @@ typedef void (^XCDoneBlock)(int status);
 - (NSString *)baseEnv;
 - (void)runCommand:(NSString *)cmd;
 - (BOOL)isHintRow:(NSString *)s;
+- (void)runSelfCheck;
 - (NSString *)projectRootFor:(NSString *)file;
 - (UIButton *)addButton:(NSString *)title action:(SEL)sel;
 - (void)promptProjectNameFor:(NSString *)kind;
@@ -416,7 +440,7 @@ typedef void (^XCDoneBlock)(int status);
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = XCBg();
-    XCEnsureDir(XCRootDir);
+    XCInitRoots();
 
     self.rows      = [NSMutableArray array];
     self.problems  = [NSMutableArray array];
@@ -478,6 +502,14 @@ typedef void (^XCDoneBlock)(int status);
                             forState:UIControlStateSelected];
     [self.seg addTarget:self action:@selector(onSegChanged) forControlEvents:UIControlEventValueChanged];
     [self.navHead addSubview:self.seg];
+
+    UIButton *bReload = [UIButton buttonWithType:UIButtonTypeCustom];
+    bReload.tag = 9201;
+    [bReload setTitle:@"↻" forState:UIControlStateNormal];
+    [bReload setTitleColor:XCDim() forState:UIControlStateNormal];
+    bReload.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    [bReload addTarget:self action:@selector(onPullRefresh) forControlEvents:UIControlEventTouchUpInside];
+    [self.navHead addSubview:bReload];
 
     self.sectLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.sectLbl.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
@@ -622,8 +654,31 @@ typedef void (^XCDoneBlock)(int status);
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    if (!self.checkedOnce) {
+        self.checkedOnce = YES;
+        [self runSelfCheck];
+    }
     // 命令行在别处新建 / 删了项目，回到 App 能马上看到
     [self reloadList];
+}
+
+// 一进来就把自己交代清楚：版本 / 根目录 / 工具链在不在。截图就能定位问题
+- (void)runSelfCheck {
+    NSString *clangPath = @"/var/jb/usr/bin/clang";
+    NSString *ldidPath  = @"/var/jb/usr/bin/ldid";
+    NSString *sdkPath   = @"/usr/share/SDKs/iPhoneOS.sdk";
+    [self logLine:[NSString stringWithFormat:@"XCPad %@", XCVer] color:XCDim()];
+    [self logLine:[NSString stringWithFormat:@"根目录 %@（%@）", XCRootDir, gRootNote ?: @"?"]
+            color:XCDim()];
+    [self logLine:[NSString stringWithFormat:@"clang  %@", XCExists(clangPath) ? clangPath
+                                                                             : @"✗ 缺 /var/jb/usr/bin/clang"]
+            color:XCDim()];
+    [self logLine:[NSString stringWithFormat:@"ldid   %@", XCExists(ldidPath) ? ldidPath
+                                                                            : @"✗ 缺 /var/jb/usr/bin/ldid"]
+            color:XCDim()];
+    [self logLine:[NSString stringWithFormat:@"SDK    %@", XCIsDir(sdkPath) ? sdkPath
+                                                                          : @"设备没自带，用 Theos 的"]
+            color:XCDim()];
 }
 
 - (UIButton *)addButton:(NSString *)title action:(SEL)sel {
@@ -661,6 +716,8 @@ typedef void (^XCDoneBlock)(int status);
 
     self.navHead.frame = CGRectMake(0, bodyTop, sideW, navHeadH);
     self.seg.frame = CGRectMake((sideW - 132) * 0.5, (navHeadH - 24) * 0.5, 132, 24);
+    UIButton *rl = (UIButton *)[self.navHead viewWithTag:9201];
+    rl.frame = CGRectMake(sideW - 28, (navHeadH - 22) * 0.5, 22, 22);
     self.sectLbl.frame = CGRectMake(10, bodyTop + navHeadH, sideW - 20, sectH);
     self.list.frame = CGRectMake(0, bodyTop + navHeadH + sectH, sideW,
                                  MAX(0, fullH - navHeadH - sectH));
@@ -762,7 +819,11 @@ typedef void (^XCDoneBlock)(int status);
             [self.rows addObject:@"（空目录）"];
         }
     }
-    self.sectLbl.text = [NSString stringWithFormat:@"PROJECT  %lu", (unsigned long)self.rows.count];
+    NSString *tag = @"";
+    if ([gRootNote isEqualToString:@"sandbox"]) tag = @" · 本地";
+    else if ([gRootNote isEqualToString:@"readonly"]) tag = @" · 只读";
+    self.sectLbl.text = [NSString stringWithFormat:@"PROJECT  %lu%@",
+                         (unsigned long)self.rows.count, tag];
     [self.list reloadData];
     if (self.openFile && self.navTab == 0) {
         NSUInteger idx = NSNotFound;
@@ -777,7 +838,8 @@ typedef void (^XCDoneBlock)(int status);
         }
     }
     NSString *rel = [self.listDir stringByReplacingOccurrencesOfString:XCRootDir withString:@"~/XCPad"];
-    self.titleLbl.text = (self.navTab == 1) ? @"问题" : rel;
+    self.titleLbl.text = [NSString stringWithFormat:@"%@  ·  %@", XCVer,
+                          (self.navTab == 1) ? @"问题" : rel];
     [self updateStatus];
 }
 
