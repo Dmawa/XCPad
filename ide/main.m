@@ -1157,14 +1157,14 @@ typedef void (^XCDoneBlock)(int status);
 #pragma mark - 日志 / 状态
 
 - (void)clearConsole {
-    self.console.textStorage.string = @"";
+    self.console.text = @"";
 }
 
 - (void)logLine:(NSString *)line color:(UIColor *)color {
     if (!line) return;
     NSString *text = [line stringByAppendingString:@"\n"];
     NSDictionary *attrs = @{
-        NSFontAttributeName : self.console.font ?: [UIFont monospacedSystemFontOfSize:10.5],
+        NSFontAttributeName : self.console.font ?: [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular],
         NSForegroundColorAttributeName : color ?: [UIColor whiteColor]
     };
     NSAttributedString *as = [[NSAttributedString alloc] initWithString:text attributes:attrs];
