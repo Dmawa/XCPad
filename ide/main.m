@@ -388,16 +388,16 @@ typedef void (^XCDoneBlock)(int status);
                               : @"SDK 自动";
 
     // ---- 工具栏 ----
-    self.header = [[UIView alloc] initWithFrame:CGRectZero];
+    self.header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.header.backgroundColor = XCBar();
     [self.view addSubview:self.header];
 
-    UIView *hline = [[UIView alloc] initWithFrame:CGRectZero];
+    UIView *hline = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     hline.backgroundColor = XCLine();
     hline.tag = 9101;
     [self.header addSubview:hline];
 
-    self.titleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.titleLbl.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightMedium];
     self.titleLbl.textColor = XCDim();
     self.titleLbl.text = @"~/XCPad";
@@ -416,7 +416,7 @@ typedef void (^XCDoneBlock)(int status);
     [self refreshRouteBtn];
 
     // ---- 导航栏头部：文件 / 问题 ----
-    self.navHead = [[UIView alloc] initWithFrame:CGRectZero];
+    self.navHead = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.navHead.backgroundColor = XCNavHead();
     [self.view addSubview:self.navHead];
 
@@ -433,7 +433,7 @@ typedef void (^XCDoneBlock)(int status);
     [self.seg addTarget:self action:@selector(onSegChanged) forControlEvents:UIControlEventValueChanged];
     [self.navHead addSubview:self.seg];
 
-    self.sectLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.sectLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.sectLbl.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
     self.sectLbl.textColor = XCDim2();
     self.sectLbl.text = @"PROJECT";
@@ -441,7 +441,7 @@ typedef void (^XCDoneBlock)(int status);
     [self.view addSubview:self.sectLbl];
 
     // ---- 文件树 ----
-    self.list = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.list = [[UITableView alloc] initWithFrame:CGRectMake(0, 0, 0, 0) style:UITableViewStylePlain];
     self.list.dataSource = self;
     self.list.delegate = self;
     self.list.backgroundColor = XCNav();
@@ -452,11 +452,11 @@ typedef void (^XCDoneBlock)(int status);
     [self.view addSubview:self.list];
 
     // ---- 文件标签条 + 面包屑 ----
-    self.tabBar = [[UIView alloc] initWithFrame:CGRectZero];
+    self.tabBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.tabBar.backgroundColor = XCBar();
     [self.view addSubview:self.tabBar];
 
-    self.tabLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.tabLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.tabLbl.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
     self.tabLbl.textColor = XCText();
     self.tabLbl.backgroundColor = XCBg();
@@ -466,7 +466,7 @@ typedef void (^XCDoneBlock)(int status);
     self.tabLbl.clipsToBounds = YES;
     [self.tabBar addSubview:self.tabLbl];
 
-    self.crumbLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.crumbLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.crumbLbl.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
     self.crumbLbl.textColor = XCDim2();
     self.crumbLbl.textAlignment = NSTextAlignmentRight;
@@ -474,12 +474,12 @@ typedef void (^XCDoneBlock)(int status);
     [self.tabBar addSubview:self.crumbLbl];
 
     // ---- 行号 + 编辑器 ----
-    self.gutter = [[XCGutterView alloc] initWithFrame:CGRectZero];
+    self.gutter = [[XCGutterView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.gutter.backgroundColor = XCBg();
     self.gutter.userInteractionEnabled = NO;
     [self.view addSubview:self.gutter];
 
-    self.editor = [[UITextView alloc] initWithFrame:CGRectZero];
+    self.editor = [[UITextView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.editor.delegate = self;
     UIFont *mono = [UIFont fontWithName:@"Menlo" size:13];
     if (!mono) mono = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
@@ -500,7 +500,7 @@ typedef void (^XCDoneBlock)(int status);
     self.gutter.textView = self.editor;
 
     // ---- 调试区（控制台）----
-    self.console = [[UITextView alloc] initWithFrame:CGRectZero];
+    self.console = [[UITextView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.console.editable = NO;
     self.console.selectable = YES;
     self.console.backgroundColor = [UIColor colorWithRed:0.0824 green:0.0824 blue:0.1020 alpha:1];
@@ -512,13 +512,13 @@ typedef void (^XCDoneBlock)(int status);
     [self.view addSubview:self.console];
 
     // ---- 状态栏 ----
-    self.status = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.status = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.status.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
     self.status.textColor = XCDim();
     self.status.text = @"就绪";
     [self.view addSubview:self.status];
 
-    self.statusRight = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.statusRight = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.statusRight.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
     self.statusRight.textColor = XCDim();
     self.statusRight.textAlignment = NSTextAlignmentRight;
@@ -653,7 +653,7 @@ typedef void (^XCDoneBlock)(int status);
         cell.backgroundColor = XCNav();
         cell.textLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
         cell.textLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
-        UIView *sel = [[UIView alloc] initWithFrame:CGRectZero];
+        UIView *sel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
         sel.backgroundColor = XCSel();
         cell.selectedBackgroundView = sel;
     }
@@ -732,7 +732,7 @@ typedef void (^XCDoneBlock)(int status);
     self.openFile = path;
     self.projectRoot = [self projectRootFor:path];
     self.editor.text = txt;
-    self.editor.contentOffset = CGPointZero;
+    self.editor.contentOffset = CGPointMake(0, 0);
     self.dirty = NO;
     self.tabLbl.text = [path lastPathComponent];
     {
