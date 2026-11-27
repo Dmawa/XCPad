@@ -72,7 +72,8 @@ sh install.sh
 
 ```sh
 xcp doctor
-sh tools/xc-smoke.sh     # 更狠：C 编译+执行、ObjC App 编译+签名、可选装桌面，逐项 PASS/FAIL
+sh tools/xc-smoke.sh     # 工具链层：C 编译+执行、ObjC App 编译+签名、可选装桌面
+sh tools/xc-apptest.sh   # 应用层：xcp doctor → xcp new/build → IPA 结构签名 → /api/build+SSE → 负向用例
 ```
 
 ## A3. 三种形态，按你想要的程度挑
