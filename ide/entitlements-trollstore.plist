@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 形态 B：TrollStore 安装（/var/containers/Bundle/Application）
+	     实机报告 §4.4：App 用 app-sandbox 能正常启动；
+	     但沙盒里**不能 exec 子进程**，所以 App 内没有编译能力，
+	     构建请用 xcp-serve（形态 C）。
+	     这里绝不能加 no-sandbox / no-container / platform-application，
+	     否则 AMFI 直接拒绝启动。 -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.private.mach-lookup.global-name</key>
+	<array>
+		<string>com.apple.springboard.services</string>
+	</array>
+	<key>get-task-allow</key>
+	<true/>
+</dict>
+</plist>

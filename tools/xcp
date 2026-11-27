@@ -1,0 +1,292 @@
+#!/bin/sh
+# ---------------------------------------------------------------------------
+# xcp —— XCPad 命令行（设备端）
+#
+#   xcp doctor              环境体检（真编译一个 hello 验证链路）
+#   xcp new <名字> [app|tweak]   从模板建项目
+#   xcp build [目录]        编译（app 出 ipa，tweak 出 deb）
+#   xcp run   [目录]        编译 + 安装
+#   xcp install <文件>      安装 .ipa(TrollStore 优先) / .deb / .app
+#   xcp list                列出项目
+#   xcp sdk [list|set ..]   看 SDK / 选 SDK（auto = 设备自带优先）
+#   xcp route [a|b|auto]    选编译路线（守护进程重启后生效）
+#   xcp serve [start|stop]  起/停 Web IDE 守护进程
+# ---------------------------------------------------------------------------
+set -u
+export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export THEOS="${THEOS:-/var/jb/opt/theos}"
+export THEOS_PACKAGE_SCHEME=rootless
+ROOT="${XCP_ROOT:-/var/mobile/XCPad}"
+TPL=/var/jb/opt/xcpad/templates
+SDKDIR=/var/jb/opt/xcpad/sdks
+
+die() { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
+ok()  { printf '\033[32m✓ %s\033[0m\n' "$*"; }
+say() { printf '\033[36m== %s\033[0m\n' "$*"; }
+
+sedi() {
+  if sed --version >/dev/null 2>&1; then sed -i "$@"; else sed -i '' "$@"; fi
+}
+
+pick_sdk() {
+  # 设备自带桩优先（实机：/usr/share/SDKs/iPhoneOS.sdk，最低 16.1）
+  [ -d /usr/share/SDKs/iPhoneOS.sdk ] && { echo /usr/share/SDKs/iPhoneOS.sdk; return 0; }
+  for v in 16.4 16.5 16.6 17.0 17.5 18.0; do
+    for base in "$THEOS/sdks" "$SDKDIR"; do
+      [ -d "$base/iPhoneOS$v.sdk" ] && { echo "$base/iPhoneOS$v.sdk"; return 0; }
+    done
+  done
+  ls -d "$THEOS"/sdks/iPhoneOS*.sdk 2>/dev/null | head -1
+}
+
+# ---------------------------------------------------------------------------
+cmd_doctor() {
+  say "XCPad 环境体检"
+  [ -d /var/jb ] && ok "rootless 根 /var/jb" || die "没有 /var/jb，不是 rootless 越狱"
+
+  bad=0
+  for t in clang ld ldid make perl git zip unzip dpkg dpkg-deb plutil tar; do
+    if p=$(command -v "$t" 2>/dev/null); then
+      printf '  \033[32m✓\033[0m %-10s %s\n' "$t" "$p"
+    else
+      printf '  \033[31m✗\033[0m %-10s 缺失\n' "$t"; bad=1
+    fi
+  done
+
+  if [ -d "$THEOS/makefiles" ]; then
+    ok "Theos $THEOS"
+  else
+    printf '  \033[33m!\033[0m Theos 未安装（tweak 需要，app 不需要）\n'
+  fi
+
+  SDK=$(pick_sdk)
+  if [ -n "$SDK" ] && [ -d "$SDK" ]; then
+    ok "SDK $SDK"
+  else
+    die "没有 iPhoneOS SDK，先跑 install/02-sdk.sh"
+  fi
+
+  say "真实编译测试"
+  T=$(mktemp -d)
+  cat > "$T/t.m" <<'EOF'
+#import <Foundation/Foundation.h>
+int main(void) { @autoreleasepool { NSLog(@"xcp ok"); } return 0; }
+EOF
+  if clang -target arm64-apple-ios14.0 -isysroot "$SDK" -fobjc-arc \
+        "$T/t.m" -framework Foundation -o "$T/t" 2>"$T/err"; then
+    ok "clang 链接通过: $(file "$T/t" 2>/dev/null | cut -d: -f2)"
+  else
+    cat "$T/err"
+    rm -rf "$T"
+    die "编译测试失败"
+  fi
+  rm -rf "$T"
+
+  [ "$bad" = "0" ] && ok "全部就绪" || printf '\033[33m! 有缺失项，先跑 install/01-toolchain.sh\033[0m\n'
+}
+
+# ---------------------------------------------------------------------------
+cmd_new() {
+  name="${1:-}"; kind="${2:-app}"
+  [ -n "$name" ] || die "用法: xcp new <名字> [app|tweak]"
+  echo "$name" | grep -qE '^[A-Za-z][A-Za-z0-9_]*$' || die "名字只能用字母数字下划线，字母开头"
+  [ -d "$TPL/$kind" ] || die "没有模板 $TPL/$kind（先跑 install/04-runtime.sh）"
+  mkdir -p "$ROOT"
+  dst="$ROOT/$name"
+  [ -e "$dst" ] && die "$dst 已存在"
+  cp -R "$TPL/$kind" "$dst"
+  bundle="com.fujiang.$(echo "$name" | tr 'A-Z' 'a-z')"
+  for f in "$dst"/*; do
+    [ -f "$f" ] || continue
+    sedi -e "s/__APPNAME__/$name/g" \
+         -e "s/__BUNDLEID__/$bundle/g" \
+         -e "s/__MINIOS__/14.0/g" "$f"
+  done
+  [ -f "$dst/xc_build.sh" ] && chmod 0755 "$dst/xc_build.sh"
+  ok "已创建 $dst"
+  echo "   下一步: xcp build $dst"
+}
+
+# ---------------------------------------------------------------------------
+cmd_build() {
+  dir="${1:-.}"
+  [ -d "$dir" ] || die "没有目录 $dir"
+  cd "$dir" || die "进不去 $dir"
+  if [ -f xc_build.sh ]; then
+    say "构建 (clang)"
+    chmod 0755 xc_build.sh 2>/dev/null || true
+    sh ./xc_build.sh
+  elif [ -f Makefile ]; then
+    say "构建 (Theos make package)"
+    make package FINALPACKAGE=1
+  else
+    die "目录里没有 xc_build.sh 或 Makefile"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+newest_artifact() {
+  ls -t build/*.ipa build/*.deb packages/*.deb packages/*.ipa 2>/dev/null | head -1
+}
+
+cmd_install() {
+  art="${1:-}"
+  [ -n "$art" ] || die "用法: xcp install <ipa|deb|app>"
+  [ -e "$art" ] || die "文件不存在: $art"
+
+  case "$art" in
+    *.deb)
+      say "dpkg -i $(basename "$art")"
+      dpkg -i "$art"
+      (/var/jb/usr/bin/sbreload >/dev/null 2>&1 || killall -9 SpringBoard) &
+      ok "已安装 deb，桌面正在重载"
+      ;;
+    *.ipa)
+      # 报告 §6：TrollStore URL scheme 实测有效，优先走它（永久签名，重启不掉）
+      if command -v uiopen >/dev/null 2>&1; then
+        say "TrollStore 安装（uiopen）"
+        full="$(cd "$(dirname "$art")" && pwd)/$(basename "$art")"
+        if uiopen --url "apple-magnifier://install?url=file://$full"; then
+          ok "已交给 TrollStore: $full"
+          return 0
+        fi
+        printf '\033[33m! uiopen 失败，回退到 /var/jb/Applications\033[0m\n'
+      fi
+      T=$(mktemp -d)
+      say "解包 IPA"
+      if command -v unzip >/dev/null 2>&1; then
+        unzip -q -o "$art" -d "$T"
+      else
+        python3 -c "import zipfile,sys;zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$art" "$T" \
+          || { rm -rf "$T"; die "解包失败（没有 unzip，python3 也挂了）"; }
+      fi
+      APP=$(ls -d "$T"/Payload/*.app 2>/dev/null | head -1)
+      [ -n "$APP" ] || { rm -rf "$T"; die "IPA 里没有 Payload/*.app（Parse Error 301 那种）"; }
+      install_app "$APP"
+      rm -rf "$T"
+      ;;
+    *.app)
+      install_app "$art"
+      ;;
+    *)
+      die "不认识的格式: $art"
+      ;;
+  esac
+}
+
+install_app() {
+  APP="$1"
+  NAME=$(basename "$APP" .app)
+  say "安装 $NAME"
+  mkdir -p /var/jb/Applications
+  rm -rf "/var/jb/Applications/$NAME.app"
+  cp -R "$APP" "/var/jb/Applications/$NAME.app"
+  chmod -R 0755 "/var/jb/Applications/$NAME.app"
+  if [ -f "$PWD/entitlements.plist" ]; then
+    ldid -S"$PWD/entitlements.plist" "/var/jb/Applications/$NAME.app/$NAME" 2>/dev/null || true
+  else
+    ldid -S "/var/jb/Applications/$NAME.app/$NAME" 2>/dev/null || true
+  fi
+  if [ -x /var/jb/usr/bin/uicache ]; then
+    /var/jb/usr/bin/uicache -p "/var/jb/Applications/$NAME.app" 2>/dev/null || true
+  fi
+  ok "已安装 /var/jb/Applications/$NAME.app（回桌面找图标）"
+}
+
+cmd_run() {
+  cmd_build "${1:-.}"
+  art=$(newest_artifact)
+  [ -n "$art" ] || die "没找到产物"
+  cmd_install "$art"
+}
+
+cmd_list() {
+  say "项目 ($ROOT)"
+  [ -d "$ROOT" ] || { echo "  (空)"; return; }
+  for d in "$ROOT"/*; do
+    [ -d "$d" ] || continue
+    mark=""
+    [ -f "$d/xc_build.sh" ] && mark="app"
+    [ -f "$d/Makefile" ] && mark="theos"
+    printf '  %-24s %s\n' "$(basename "$d")" "$mark"
+  done
+}
+
+cmd_sdk() {
+  sub="${1:-list}"
+  PREF=/var/jb/opt/xcpad
+  mkdir -p "$PREF" 2>/dev/null || true
+  case "$sub" in
+    list|"")
+      say "SDK（当前: $( [ -f "$PREF/sdk.choice" ] && cat "$PREF/sdk.choice" || echo '自动' )）"
+      [ -d /usr/share/SDKs/iPhoneOS.sdk ] && echo "  [设备自带] /usr/share/SDKs/iPhoneOS.sdk"
+      n=0
+      for base in "$THEOS/sdks" "$SDKDIR"; do
+        [ -d "$base" ] || continue
+        for s in "$base"/*.sdk; do
+          [ -d "$s" ] || continue
+          n=$((n+1))
+          echo "  [$n] $s"
+        done
+      done
+      echo "  用法: xcp sdk set <路径|序号|auto>"
+      ;;
+    set)
+      v="${2:-}"
+      [ -n "$v" ] || die "用法: xcp sdk set <路径|序号|auto>"
+      case "$v" in
+        auto) rm -f "$PREF/sdk.choice"; ok "SDK 改为自动（设备自带优先）" ;;
+        http*|*.zip) die "这是下载链接，请跑 install/02-sdk.sh" ;;
+        *)
+          if [ -d "$v" ]; then P="$v"
+          else
+            n=0; P=""
+            for base in "$THEOS/sdks" "$SDKDIR"; do
+              [ -d "$base" ] || continue
+              for s in "$base"/*.sdk; do
+                [ -d "$s" ] || continue
+                n=$((n+1))
+                [ "$n" = "$v" ] && P="$s"
+              done
+            done
+          fi
+          [ -n "$P" ] && [ -d "$P" ] || die "找不到 SDK: $v（先 xcp sdk list）"
+          echo "$P" > "$PREF/sdk.choice"
+          ok "SDK 已选择: $P"
+          ;;
+      esac
+      ;;
+    *) die "用法: xcp sdk [list|set <路径|序号|auto>]" ;;
+  esac
+}
+
+cmd_route() {
+  PREF=/var/jb/opt/xcpad
+  mkdir -p "$PREF" 2>/dev/null || true
+  v="${1:-}"
+  [ -n "$v" ] || { echo "当前路线: $( [ -f "$PREF/route.choice" ] && cat "$PREF/route.choice" || echo auto )"; echo "用法: xcp route <a|b|auto>"; return 0; }
+  case "$v" in
+    a|A|native)  echo a > "$PREF/route.choice"; ok "路线 A：原生（越狱工具链）" ;;
+    b|B|theoslab) echo b > "$PREF/route.choice"; ok "路线 B：TheosLab（内嵌 Linux，需 /var/jb/opt/theoslab）" ;;
+    auto)        echo auto > "$PREF/route.choice"; ok "路线：自动（A 可用走 A）" ;;
+    *) die "用法: xcp route <a|b|auto>" ;;
+  esac
+  echo "   守护进程需重启才读到: xcp-serve stop; xcp-serve start"
+}
+
+# ---------------------------------------------------------------------------
+case "${1:-}" in
+  doctor)  shift; cmd_doctor "$@" ;;
+  new)     shift; cmd_new "$@" ;;
+  build)   shift; cmd_build "$@" ;;
+  run)     shift; cmd_run "$@" ;;
+  install) shift; cmd_install "$@" ;;
+  list|ls) shift; cmd_list "$@" ;;
+  sdk)     shift; cmd_sdk "$@" ;;
+  route)   shift; cmd_route "$@" ;;
+  serve)   shift; exec /var/jb/usr/bin/xcp-serve "$@" ;;
+  ""|-h|--help|help)
+    sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *) die "未知命令: $1 （xcp help）" ;;
+esac

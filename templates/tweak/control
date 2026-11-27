@@ -1,0 +1,9 @@
+Package: __BUNDLEID__
+Name: __APPNAME__
+Version: 0.0.1
+Architecture: iphoneos-arm64
+Description: XCPad 生成的示例插件
+Maintainer: fujiang
+Author: fujiang
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000)

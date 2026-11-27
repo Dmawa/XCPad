@@ -1,0 +1,83 @@
+#!/bin/sh
+# ---------------------------------------------------------------------------
+# xcp-serve —— 一键起 XCPad 构建守护进程（形态 C）
+#
+#   xcp-serve              前台跑（Ctrl-C 退出）
+#   xcp-serve start        后台跑，日志写 /tmp/xcpd.log
+#   xcp-serve stop         停掉
+#   xcp-serve status       看是否在跑 + 打印地址
+#
+# 为什么不在 App 里编译：实机报告 §4.4 —— App 带 no-sandbox 起不来，
+# 不带就没法 exec 子进程。所以编译必须在「普通 CLI 进程」里。
+# ---------------------------------------------------------------------------
+set -u
+export PATH=/var/jb/usr/bin:/var/jb/basebin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+PY=/var/jb/usr/bin/python3
+[ -x "$PY" ] || PY=python3
+DAEMON=/var/jb/opt/xcpad/tools/xcpd.py
+ROOT="${XCP_ROOT:-/var/mobile/XCPad}"
+PORT="${XCP_PORT:-8231}"
+LOG=/tmp/xcpd.log
+PIDF=/tmp/xcpd.pid
+
+running() {
+  [ -f "$PIDF" ] || return 1
+  pid=$(cat "$PIDF" 2>/dev/null || echo "")
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+case "${1:-foreground}" in
+  start)
+    if running; then
+      echo "已在运行 pid=$(cat $PIDF)  http://127.0.0.1:$PORT"
+      exit 0
+    fi
+    [ -f "$DAEMON" ] || { echo "✗ 找不到 $DAEMON（先跑 install/04-runtime.sh）"; exit 1; }
+    nohup "$PY" "$DAEMON" --root "$ROOT" --port "$PORT" >"$LOG" 2>&1 &
+    echo $! > "$PIDF"
+    sleep 1
+    if running; then
+      echo "✓ 已启动 pid=$(cat $PIDF)"
+      echo "  Safari: http://127.0.0.1:$PORT"
+      echo "  日志  : $LOG"
+    else
+      echo "✗ 起不来，看日志: $LOG"
+      tail -20 "$LOG"
+      exit 1
+    fi
+    ;;
+  stop)
+    if running; then
+      kill "$(cat $PIDF)" 2>/dev/null || true
+      rm -f "$PIDF"
+      echo "✓ 已停止"
+    else
+      echo "没在跑"
+    fi
+    ;;
+  status)
+    if running; then
+      echo "✓ 运行中 pid=$(cat $PIDF)  http://127.0.0.1:$PORT"
+      echo "  项目根: $ROOT"
+      "$PY" - "$PORT" <<'PY' 2>/dev/null || true
+import json,sys,urllib.request
+try:
+    d=json.load(urllib.request.urlopen("http://127.0.0.1:%s/api/status"%sys.argv[1],timeout=3))
+    for k in ("jailbreak","sdk","clang","theos"):
+        print("  %-10s %s" % (k, d.get(k) or "(空)"))
+except Exception as e:
+    print("  接口读不到:", e)
+PY
+    else
+      echo "没在跑（xcp-serve start）"
+    fi
+    ;;
+  foreground|fg|"")
+    [ -f "$DAEMON" ] || { echo "✗ 找不到 $DAEMON"; exit 1; }
+    exec "$PY" "$DAEMON" --root "$ROOT" --port "$PORT"
+    ;;
+  *)
+    echo "用法: xcp-serve [start|stop|status]"
+    ;;
+esac

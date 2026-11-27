@@ -1,0 +1,7 @@
+﻿build/
+Payload/
+*.ipa
+*.deb
+__pycache__/
+.DS_Store
+.xcpshow/

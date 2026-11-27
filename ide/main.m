@@ -1,0 +1,1310 @@
+//
+//  XCPad —— 跑在越狱 iOS 上的 Xcode
+//
+//  一台 iPad + 一个 clang + 一个编辑器 = 一个能生成 IPA / deb 的 IDE。
+//  本文件是单文件 UIKit 应用，不依赖 storyboard、不依赖 Swift 运行时。
+//
+//  编译（在设备上）：
+//    clang -target arm64-apple-ios14.0 -isysroot "$SDK" -fobjc-arc -O2 \
+//          main.m -framework UIKit -framework Foundation -o XCPad.app/XCPad
+//
+//  构建产物：build/Payload/<Name>.app + build/<Name>.ipa（或 Theos 的 .deb）
+//
+
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <Foundation/Foundation.h>
+#import <spawn.h>
+#import <sys/wait.h>
+#import <fcntl.h>
+#import <unistd.h>
+#import <errno.h>
+#import <stdlib.h>
+#import <string.h>
+
+extern char **environ;
+
+// ---------------------------------------------------------------------------
+// 路径常量
+// ---------------------------------------------------------------------------
+static NSString *const XCRootDir  = @"/var/mobile/XCPad";        // 所有项目
+static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
+static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
+static NSString *const XCJB       = @"/var/jb";                  // rootless 根
+
+// ---------------------------------------------------------------------------
+// Xcode 暗色主题（按 Xcode Dark 取色）
+// ---------------------------------------------------------------------------
+static UIColor *XCBg(void)     { return [UIColor colorWithRed:0.1216 green:0.1216 blue:0.1412 alpha:1]; } // #1F1F24
+static UIColor *XCNav(void)    { return [UIColor colorWithRed:0.1451 green:0.1451 blue:0.1608 alpha:1]; } // #252529
+static UIColor *XCNavHead(void){ return [UIColor colorWithRed:0.1725 green:0.1725 blue:0.1804 alpha:1]; } // #2C2C2E
+static UIColor *XCBar(void)    { return [UIColor colorWithRed:0.1843 green:0.1843 blue:0.2000 alpha:1]; } // #2F2F33
+static UIColor *XCBar2(void)   { return [UIColor colorWithRed:0.2196 green:0.2196 blue:0.2392 alpha:1]; } // #38383D
+static UIColor *XCLine(void)   { return [UIColor colorWithRed:0.2275 green:0.2275 blue:0.2431 alpha:1]; } // #3A3A3E
+static UIColor *XCText(void)   { return [UIColor colorWithRed:0.8745 green:0.8745 blue:0.8784 alpha:1]; } // #DFDFE0
+static UIColor *XCDim(void)    { return [UIColor colorWithRed:0.5569 green:0.5569 blue:0.5765 alpha:1]; } // #8E8E93
+static UIColor *XCDim2(void)   { return [UIColor colorWithRed:0.4235 green:0.4235 blue:0.4392 alpha:1]; } // #6C6C70
+static UIColor *XCAccent(void) { return [UIColor colorWithRed:0.0392 green:0.5176 blue:1.0000 alpha:1]; } // #0A84FF
+static UIColor *XCSel(void)    { return [UIColor colorWithRed:0.1725 green:0.2941 blue:0.4510 alpha:1]; } // #2C4B73
+
+
+// ---------------------------------------------------------------------------
+// 小工具
+// ---------------------------------------------------------------------------
+static NSString *XCQ(NSString *s) {   // shell 单引号安全转义
+    if (!s) return @"''";
+    return [NSString stringWithFormat:@"'%@'",
+            [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
+}
+
+static BOOL XCExists(NSString *p) {
+    return p.length && [[NSFileManager defaultManager] fileExistsAtPath:p];
+}
+
+static BOOL XCIsDir(NSString *p) {
+    BOOL d = NO;
+    if (!p.length) return NO;
+    if ([[NSFileManager defaultManager] fileExistsAtPath:p isDirectory:&d]) return d;
+    return NO;
+}
+
+static BOOL XCEnsureDir(NSString *p) {
+    return [[NSFileManager defaultManager] createDirectoryAtPath:p
+                                     withIntermediateDirectories:YES
+                                                      attributes:nil
+                                                           error:NULL];
+}
+
+static NSArray<NSString *> *XCList(NSString *dir) {
+    NSArray *a = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL];
+    return a ?: @[];
+}
+
+static NSString *XCReadText(NSString *p) {
+    NSData *d = [NSData dataWithContentsOfFile:p];
+    if (!d) return nil;
+    NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+    if (!s) s = [[NSString alloc] initWithData:d encoding:NSISOLatin1StringEncoding];
+    return s;
+}
+
+static BOOL XCWriteText(NSString *p, NSString *s) {
+    if (!p || !s) return NO;
+    return [[s dataUsingEncoding:NSUTF8StringEncoding] writeToFile:p atomically:YES];
+}
+
+static void XCChmodX(NSString *p) {
+    [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions : @(0755)}
+                                      ofItemAtPath:p
+                                             error:NULL];
+}
+
+// 递归列出 root 下所有相对路径（含子目录）
+static NSArray<NSString *> *XCWalk(NSString *root) {
+    NSMutableArray *out = [NSMutableArray array];
+    NSDirectoryEnumerator *e = [[NSFileManager defaultManager] enumeratorAtPath:root];
+    for (NSString *rel in e) {
+        [out addObject:rel];
+    }
+    return out;
+}
+
+// 文本里第 line 行（1 基）的字符范围
+static NSRange XCRangeForLine(NSString *text, NSInteger line) {
+    if (!text) return NSMakeRange(0, 0);
+    if (line < 1) line = 1;
+    NSInteger cur = 1;
+    NSUInteger i = 0;
+    while (i < text.length && cur < line) {
+        if ([text characterAtIndex:i] == '\n') cur++;
+        i++;
+    }
+    if (i > text.length) i = text.length;
+    NSRange nl = [text rangeOfString:@"\n"
+                             options:0
+                               range:NSMakeRange(i, text.length - i)];
+    NSUInteger len = (nl.location == NSNotFound) ? text.length - i : nl.location - i;
+    return NSMakeRange(i, len);
+}
+
+// ---------------------------------------------------------------------------
+// 命令执行器：posix_spawn /bin/sh -c，逐行回调
+// ---------------------------------------------------------------------------
+typedef void (^XCLineBlock)(NSString *line);
+typedef void (^XCDoneBlock)(int status);
+
+@interface XCRunner : NSObject
++ (void)run:(NSString *)script
+        env:(NSDictionary<NSString *, NSString *> *)extraEnv
+      title:(NSString *)title
+      onLine:(XCLineBlock)onLine
+      onDone:(XCDoneBlock)onDone;
+@end
+
+@implementation XCRunner
+
++ (void)run:(NSString *)script
+        env:(NSDictionary<NSString *, NSString *> *)extraEnv
+      title:(NSString *)title
+      onLine:(XCLineBlock)onLine
+      onDone:(XCDoneBlock)onDone {
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+
+        int fds[2];
+        if (pipe(fds) != 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{ if (onDone) onDone(-1); });
+            return;
+        }
+
+        posix_spawn_file_actions_t fa;
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_adddup2(&fa, fds[1], STDOUT_FILENO);
+        posix_spawn_file_actions_adddup2(&fa, fds[1], STDERR_FILENO);
+        posix_spawn_file_actions_addclose(&fa, fds[0]);
+        posix_spawn_file_actions_addclose(&fa, fds[1]);
+
+        // 环境变量：继承 + 覆盖
+        NSMutableDictionary<NSString *, NSString *> *envd = [NSMutableDictionary dictionary];
+        for (char **p = environ; p && *p; p++) {
+            NSString *kv = [NSString stringWithUTF8String:*p];
+            if (!kv) continue;
+            NSRange r = [kv rangeOfString:@"="];
+            if (r.location == NSNotFound) continue;
+            envd[[kv substringToIndex:r.location]] = [kv substringFromIndex:r.location + 1];
+        }
+        if (extraEnv) [envd addEntriesFromDictionary:extraEnv];
+
+        char **envp = calloc(envd.count + 1, sizeof(char *));
+        __block NSUInteger ei = 0;
+        for (NSString *k in envd) {
+            NSString *kv = [NSString stringWithFormat:@"%@=%@", k, envd[k]];
+            envp[ei++] = strdup(kv.UTF8String);
+        }
+        envp[ei] = NULL;
+
+        char *argv[4];
+        argv[0] = (char *)"/bin/sh";
+        argv[1] = (char *)"-c";
+        argv[2] = (char *)script.UTF8String;
+        argv[3] = NULL;
+
+        pid_t pid = 0;
+        int rc = posix_spawn(&pid, "/bin/sh", &fa, NULL, argv, envp);
+        posix_spawn_file_actions_destroy(&fa);
+        for (NSUInteger i = 0; i < ei; i++) free(envp[i]);
+        free(envp);
+
+        close(fds[1]);
+
+        if (rc != 0) {
+            close(fds[0]);
+            NSString *msg = [NSString stringWithFormat:@"✗ 无法启动 /bin/sh: %s", strerror(rc)];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (onLine) onLine(msg);
+                if (onDone) onDone(-1);
+            });
+            return;
+        }
+
+        char buf[8192];
+        ssize_t n = 0;
+        NSMutableString *acc = [NSMutableString string];
+        while ((n = read(fds[0], buf, sizeof(buf))) > 0) {
+            NSString *chunk = [[NSString alloc] initWithBytes:buf
+                                                      length:(NSUInteger)n
+                                                    encoding:NSUTF8StringEncoding];
+            if (!chunk) {
+                chunk = [[NSString alloc] initWithBytes:buf
+                                                length:(NSUInteger)n
+                                              encoding:NSISOLatin1StringEncoding];
+            }
+            if (!chunk) continue;
+            [acc appendString:chunk];
+            while (YES) {
+                NSRange r = [acc rangeOfString:@"\n"];
+                if (r.location == NSNotFound) break;
+                NSString *line = [acc substringToIndex:r.location];
+                [acc deleteCharactersInRange:NSMakeRange(0, r.location + 1)];
+                dispatch_async(dispatch_get_main_queue(), ^{ if (onLine) onLine(line); });
+            }
+        }
+        close(fds[0]);
+        if (acc.length) {
+            NSString *last = [acc copy];
+            dispatch_async(dispatch_get_main_queue(), ^{ if (onLine) onLine(last); });
+        }
+
+        int st = 0;
+        waitpid(pid, &st, 0);
+        int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (onDone) onDone(code); });
+    });
+}
+
+@end
+
+// ---------------------------------------------------------------------------
+// 行号栏
+// ---------------------------------------------------------------------------
+@interface XCGutterView : UIView
+@property (nonatomic, weak) UITextView *textView;
+@end
+
+@implementation XCGutterView
+
+- (void)drawRect:(CGRect)rect {
+    UITextView *tv = self.textView;
+    if (!tv) return;
+    NSLayoutManager *lm = tv.layoutManager;
+    NSTextContainer *tc = tv.textContainer;
+    if (!lm || !tc) return;
+
+    NSString *text = tv.textStorage.string ?: @"";
+    NSRange glyphRange = [lm glyphRangeForTextContainer:tc];
+
+    UIFont *f = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightRegular];
+    NSDictionary *attrs = @{
+        NSFontAttributeName : f,
+        NSForegroundColorAttributeName : XCDim2()
+    };
+    CGFloat width = self.bounds.size.width;
+
+    __block NSInteger lineNo = 0;
+    [lm enumerateLineFragmentsForGlyphRange:glyphRange
+                                  usingBlock:^(CGRect fragRect, CGRect usedRect,
+                                               NSTextContainer *c, NSRange gRange,
+                                               BOOL *stop) {
+        NSRange cr = [lm characterRangeForGlyphRange:gRange actualGlyphRange:NULL];
+        BOOL startOfLine = (cr.location == 0);
+        if (!startOfLine && cr.location <= text.length) {
+            startOfLine = ([text characterAtIndex:cr.location - 1] == '\n');
+        }
+        if (!startOfLine) return;
+        lineNo++;
+        CGFloat y = fragRect.origin.y + tv.textContainerInset.top - tv.contentOffset.y;
+        if (y < -20 || y > self.bounds.size.height + 20) return;
+        NSString *s = [NSString stringWithFormat:@"%ld", (long)lineNo];
+        CGSize sz = [s sizeWithAttributes:attrs];
+        [s drawAtPoint:CGPointMake(width - sz.width - 6,
+                                   y + (fragRect.size.height - sz.height) * 0.5)
+        withAttributes:attrs];
+    }];
+}
+
+@end
+
+// ---------------------------------------------------------------------------
+// 主界面
+// ---------------------------------------------------------------------------
+@interface XCRootController : UIViewController <UITableViewDataSource, UITableViewDelegate,
+                                                UITextViewDelegate, UIScrollViewDelegate>
+
+@property (nonatomic, strong) UIView *header;
+@property (nonatomic, strong) UILabel *titleLbl;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *btns;
+@property (nonatomic, strong) UITableView *list;
+@property (nonatomic, strong) UITextView *editor;
+@property (nonatomic, strong) XCGutterView *gutter;
+@property (nonatomic, strong) UITextView *console;
+@property (nonatomic, strong) UILabel *status;
+// Xcode 风格外壳
+@property (nonatomic, strong) UIView *navHead;       // 导航栏头部（分段控件）
+@property (nonatomic, strong) UISegmentedControl *seg;
+@property (nonatomic, strong) UILabel *sectLbl;      // PROJECT / ISSUES
+@property (nonatomic, strong) UIView *tabBar;        // 文件标签条
+@property (nonatomic, strong) UILabel *tabLbl;       // 当前文件标签
+@property (nonatomic, strong) UILabel *crumbLbl;     // 右侧面包屑
+@property (nonatomic, strong) UILabel *statusRight;  // 右侧：路线 / SDK
+@property (nonatomic, assign) NSInteger navTab;      // 0 文件 1 问题
+@property (nonatomic, strong) NSMutableArray<UIButton *> *segBtns;
+
+@property (nonatomic, copy)   NSString *listDir;      // 左侧当前目录
+@property (nonatomic, copy)   NSString *openFile;     // 当前文件绝对路径
+@property (nonatomic, copy)   NSString *projectRoot;  // 当前项目根
+@property (nonatomic, strong) NSMutableArray<NSString *> *rows;   // 列表显示项
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *problems;
+@property (nonatomic, copy)   NSString *buildArch;      // 传给 xc_build.sh 的 ARCH
+@property (nonatomic, copy)   NSString *routeChoice;    // a 原生 / b TheosLab / auto
+@property (nonatomic, copy)   NSString *sdkLabel;       // 状态栏显示的 SDK
+@property (nonatomic, strong) UIButton *routeBtn;
+@property (nonatomic, assign) BOOL consoleVisible;
+@property (nonatomic, assign) BOOL dirty;
+@property (nonatomic, assign) BOOL building;
+@property (nonatomic, assign) BOOL pendingInstall;
+
+// 动作
+- (void)onNew;
+- (void)onSave;
+- (void)onBuild;
+- (void)onInstall;
+- (void)onToggleConsole;
+- (void)onJumpError;
+- (void)onRoute;
+- (void)refreshRouteBtn;
+- (void)onSegChanged;
+- (NSString *)routeLabel;
+- (void)buildThenInstall:(BOOL)installAfter;
+- (void)doInstall;
+- (void)flash:(NSString *)msg;
+- (void)applySyntax;
+- (void)openFile:(NSString *)path;
+- (void)saveIfDirty;
+- (void)reloadList;
+- (void)updateStatus;
+- (void)clearConsole;
+- (void)setConsoleVisible:(BOOL)v;
+- (void)logLine:(NSString *)line color:(UIColor *)color;
+- (void)handleOutputLine:(NSString *)line;
+- (NSString *)projectRootFor:(NSString *)file;
+- (UIButton *)addButton:(NSString *)title action:(SEL)sel;
+- (void)promptProjectNameFor:(NSString *)kind;
+- (BOOL)validName:(NSString *)s;
+- (BOOL)createProject:(NSString *)name kind:(NSString *)kind error:(NSError **)error;
+
+@end
+
+@implementation XCRootController
+
+#pragma mark - 生命周期
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = XCBg();
+    XCEnsureDir(XCRootDir);
+
+    self.rows      = [NSMutableArray array];
+    self.problems  = [NSMutableArray array];
+    self.btns      = [NSMutableArray array];
+    self.listDir   = XCRootDir;
+    self.buildArch = @"arm64";
+    // 路线：读界面/CLI 存下的选择，默认自动
+    NSString *rc = XCReadText(@"/var/jb/opt/xcpad/route.choice");
+    rc = [(rc ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    self.routeChoice = ([rc isEqualToString:@"a"] || [rc isEqualToString:@"b"]) ? rc : @"auto";
+    NSString *sc = XCReadText(@"/var/jb/opt/xcpad/sdk.choice");
+    sc = [(sc ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    self.sdkLabel = sc.length ? [NSString stringWithFormat:@"SDK %@", [sc lastPathComponent]]
+                              : @"SDK 自动";
+
+    // ---- 工具栏 ----
+    self.header = [[UIView alloc] initWithFrame:CGRectZero];
+    self.header.backgroundColor = XCBar();
+    [self.view addSubview:self.header];
+
+    UIView *hline = [[UIView alloc] initWithFrame:CGRectZero];
+    hline.backgroundColor = XCLine();
+    hline.tag = 9101;
+    [self.header addSubview:hline];
+
+    self.titleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.titleLbl.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightMedium];
+    self.titleLbl.textColor = XCDim();
+    self.titleLbl.text = @"~/XCPad";
+    self.titleLbl.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [self.header addSubview:self.titleLbl];
+
+    [self addButton:@"新建" action:@selector(onNew)];
+    [self addButton:@"保存" action:@selector(onSave)];
+    UIButton *bBuild = [self addButton:@"▶ 构建" action:@selector(onBuild)];
+    bBuild.backgroundColor = [UIColor colorWithRed:0.0510 green:0.2275 blue:0.4196 alpha:1];
+    bBuild.layer.borderColor = [UIColor colorWithRed:0.1216 green:0.4353 blue:0.9216 alpha:1].CGColor;
+    [self addButton:@"安装" action:@selector(onInstall)];
+    [self addButton:@"日志" action:@selector(onToggleConsole)];
+    [self addButton:@"错误" action:@selector(onJumpError)];
+    self.routeBtn = [self addButton:@"路线" action:@selector(onRoute)];
+    [self refreshRouteBtn];
+
+    // ---- 导航栏头部：文件 / 问题 ----
+    self.navHead = [[UIView alloc] initWithFrame:CGRectZero];
+    self.navHead.backgroundColor = XCNavHead();
+    [self.view addSubview:self.navHead];
+
+    self.seg = [[UISegmentedControl alloc] initWithItems:@[@"文件", @"问题"]];
+    self.seg.selectedSegmentIndex = 0;
+    self.seg.backgroundColor = [UIColor colorWithRed:0.1059 green:0.1059 blue:0.1216 alpha:1];
+    if (@available(iOS 13.0, *)) self.seg.selectedSegmentTintColor = XCBar2();
+    [self.seg setTitleTextAttributes:@{NSForegroundColorAttributeName : XCDim(),
+                                       NSFontAttributeName : [UIFont systemFontOfSize:11]}
+                            forState:UIControlStateNormal];
+    [self.seg setTitleTextAttributes:@{NSForegroundColorAttributeName : XCText(),
+                                       NSFontAttributeName : [UIFont systemFontOfSize:11]}
+                            forState:UIControlStateSelected];
+    [self.seg addTarget:self action:@selector(onSegChanged) forControlEvents:UIControlEventValueChanged];
+    [self.navHead addSubview:self.seg];
+
+    self.sectLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.sectLbl.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
+    self.sectLbl.textColor = XCDim2();
+    self.sectLbl.text = @"PROJECT";
+    self.sectLbl.backgroundColor = XCNavHead();
+    [self.view addSubview:self.sectLbl];
+
+    // ---- 文件树 ----
+    self.list = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.list.dataSource = self;
+    self.list.delegate = self;
+    self.list.backgroundColor = XCNav();
+    self.list.separatorColor = [UIColor colorWithRed:0.1255 green:0.1255 blue:0.1412 alpha:1];
+    self.list.separatorInset = UIEdgeInsetsMake(0, 14, 0, 0);
+    self.list.rowHeight = 34;
+    self.list.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    [self.view addSubview:self.list];
+
+    // ---- 文件标签条 + 面包屑 ----
+    self.tabBar = [[UIView alloc] initWithFrame:CGRectZero];
+    self.tabBar.backgroundColor = XCBar();
+    [self.view addSubview:self.tabBar];
+
+    self.tabLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.tabLbl.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+    self.tabLbl.textColor = XCText();
+    self.tabLbl.backgroundColor = XCBg();
+    self.tabLbl.textAlignment = NSTextAlignmentCenter;
+    self.tabLbl.text = @"未打开";
+    self.tabLbl.layer.cornerRadius = 4;
+    self.tabLbl.clipsToBounds = YES;
+    [self.tabBar addSubview:self.tabLbl];
+
+    self.crumbLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.crumbLbl.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+    self.crumbLbl.textColor = XCDim2();
+    self.crumbLbl.textAlignment = NSTextAlignmentRight;
+    self.crumbLbl.lineBreakMode = NSLineBreakByTruncatingHead;
+    [self.tabBar addSubview:self.crumbLbl];
+
+    // ---- 行号 + 编辑器 ----
+    self.gutter = [[XCGutterView alloc] initWithFrame:CGRectZero];
+    self.gutter.backgroundColor = XCBg();
+    self.gutter.userInteractionEnabled = NO;
+    [self.view addSubview:self.gutter];
+
+    self.editor = [[UITextView alloc] initWithFrame:CGRectZero];
+    self.editor.delegate = self;
+    UIFont *mono = [UIFont fontWithName:@"Menlo" size:13];
+    if (!mono) mono = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
+    self.editor.font = mono;
+    self.editor.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.editor.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.editor.spellCheckingType = UITextSpellCheckingTypeNo;
+    self.editor.smartQuotesType = UITextSmartQuotesTypeNo;
+    self.editor.smartDashesType = UITextSmartDashesTypeNo;
+    self.editor.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
+    self.editor.textContainerInset = UIEdgeInsetsMake(8, 6, 8, 6);
+    self.editor.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+    self.editor.backgroundColor = XCBg();
+    self.editor.textColor = XCText();
+    self.editor.tintColor = XCAccent();
+    self.editor.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    [self.view addSubview:self.editor];
+    self.gutter.textView = self.editor;
+
+    // ---- 调试区（控制台）----
+    self.console = [[UITextView alloc] initWithFrame:CGRectZero];
+    self.console.editable = NO;
+    self.console.selectable = YES;
+    self.console.backgroundColor = [UIColor colorWithRed:0.0824 green:0.0824 blue:0.1020 alpha:1];
+    self.console.textColor = [UIColor colorWithRed:0.8118 green:0.8471 blue:0.8902 alpha:1];
+    self.console.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+    self.console.textContainerInset = UIEdgeInsetsMake(6, 8, 6, 8);
+    self.console.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    self.console.hidden = YES;
+    [self.view addSubview:self.console];
+
+    // ---- 状态栏 ----
+    self.status = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.status.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    self.status.textColor = XCDim();
+    self.status.text = @"就绪";
+    [self.view addSubview:self.status];
+
+    self.statusRight = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.statusRight.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    self.statusRight.textColor = XCDim();
+    self.statusRight.textAlignment = NSTextAlignmentRight;
+    [self.view addSubview:self.statusRight];
+
+    [self reloadList];
+    [self updateStatus];
+}
+
+- (UIButton *)addButton:(NSString *)title action:(SEL)sel {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:XCText() forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    b.backgroundColor = XCBar2();
+    b.layer.cornerRadius = 6;
+    b.layer.borderWidth = 0.5;
+    b.layer.borderColor = XCLine().CGColor;
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    [self.header addSubview:b];
+    [self.btns addObject:b];
+    return b;
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+
+    CGFloat W = self.view.bounds.size.width;
+    CGFloat H = self.view.bounds.size.height;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    CGFloat toolH = 48, navHeadH = 30, sectH = 18, tabH = 30, statusH = 22;
+    CGFloat sideW = (W < 700) ? 190 : 244;
+    CGFloat consoleH = self.consoleVisible ? MIN(260, H * 0.30) : 0;
+    CGFloat bodyTop = safe.top + toolH;
+    CGFloat bodyH = H - bodyTop - safe.bottom - statusH - consoleH;
+    if (bodyH < 120) bodyH = 120;
+
+    self.header.frame = CGRectMake(0, safe.top, W, toolH);
+    UIView *hline = [self.header viewWithTag:9101];
+    hline.frame = CGRectMake(0, toolH - 1, W, 1);
+
+    self.navHead.frame = CGRectMake(0, bodyTop, sideW, navHeadH);
+    self.seg.frame = CGRectMake((sideW - 132) * 0.5, (navHeadH - 24) * 0.5, 132, 24);
+    self.sectLbl.frame = CGRectMake(10, bodyTop + navHeadH, sideW - 20, sectH);
+    self.list.frame = CGRectMake(0, bodyTop + navHeadH + sectH, sideW, bodyH - navHeadH - sectH);
+
+    self.tabBar.frame = CGRectMake(sideW, bodyTop, W - sideW, tabH);
+    self.tabLbl.frame = CGRectMake(0, 0, 120, tabH);
+    self.crumbLbl.frame = CGRectMake(124, 0, MAX(0, W - sideW - 124 - 8), tabH);
+
+    self.gutter.frame = CGRectMake(sideW, bodyTop + tabH, 40, bodyH - tabH);
+    self.editor.frame = CGRectMake(sideW + 40, bodyTop + tabH, W - sideW - 40, bodyH - tabH);
+
+    self.console.frame = CGRectMake(0, H - safe.bottom - statusH - consoleH, W, consoleH);
+    self.status.frame = CGRectMake(8, H - safe.bottom - statusH, W * 0.5 - 12, statusH);
+    self.statusRight.frame = CGRectMake(W * 0.5 + 4, H - safe.bottom - statusH,
+                                        W * 0.5 - 12, statusH);
+
+    CGFloat bw = (W < 700) ? 44 : 54, gap = 5;
+    CGFloat x = W - 8 - bw;
+    for (UIButton *b in [self.btns reverseObjectEnumerator]) {
+        CGFloat w = (b == self.routeBtn) ? bw + 30 : bw;
+        b.frame = CGRectMake(x - (w - bw), (toolH - 28) * 0.5, w, 28);
+        x -= (w + gap);
+    }
+    self.titleLbl.frame = CGRectMake(10, 0, MAX(40, x - 14), toolH);
+}
+
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    return UIStatusBarStyleLightContent;
+}
+
+#pragma mark - 导航栏切换
+
+- (void)onSegChanged {
+    self.navTab = self.seg.selectedSegmentIndex;
+    self.sectLbl.text = (self.navTab == 0) ? @"PROJECT" : @"ISSUES";
+    [self reloadList];
+}
+
+#pragma mark - 列表
+
+- (void)reloadList {
+    [self.rows removeAllObjects];
+
+    // 问题页：直接把 diagnostics 列出来
+    if (self.navTab == 1) {
+        for (NSDictionary *p in self.problems) {
+            [self.rows addObject:[NSString stringWithFormat:@"%@  %@:%ld  %@",
+                                  [p[@"sev"] isEqualToString:@"warning"] ? @"⚠" : @"✗",
+                                  [p[@"file"] lastPathComponent],
+                                  (long)[p[@"line"] integerValue],
+                                  p[@"msg"]]];
+        }
+        [self.list reloadData];
+        return;
+    }
+
+    if (self.listDir) {
+        NSString *parent = [self.listDir stringByDeletingLastPathComponent];
+        if ([self.listDir length] > [XCRootDir length] && [parent length] >= [XCRootDir length]) {
+            [self.rows addObject:@".."];
+        }
+        NSArray *all = XCList(self.listDir);
+        NSMutableArray *dirs = [NSMutableArray array], *files = [NSMutableArray array];
+        for (NSString *name in all) {
+            if ([name hasPrefix:@"."]) continue;
+            NSString *full = [self.listDir stringByAppendingPathComponent:name];
+            if (XCIsDir(full)) [dirs addObject:name];
+            else [files addObject:name];
+        }
+        NSArray *sd = [dirs sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+        NSArray *sf = [files sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+        for (NSString *d in sd) [self.rows addObject:[d stringByAppendingString:@"/"]];
+        [self.rows addObjectsFromArray:sf];
+    }
+    [self.list reloadData];
+    NSString *rel = [self.listDir stringByReplacingOccurrencesOfString:XCRootDir withString:@"~/XCPad"];
+    self.titleLbl.text = (self.navTab == 1) ? @"问题" : rel;
+    [self updateStatus];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.rows.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cid = @"cell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cid];
+        cell.backgroundColor = XCNav();
+        cell.textLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+        cell.textLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        UIView *sel = [[UIView alloc] initWithFrame:CGRectZero];
+        sel.backgroundColor = XCSel();
+        cell.selectedBackgroundView = sel;
+    }
+    NSString *name = self.rows[(NSUInteger)indexPath.row];
+
+    if (self.navTab == 1) {
+        cell.textLabel.text = name;
+        cell.textLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+        cell.textLabel.numberOfLines = 2;
+        cell.textLabel.textColor = [name hasPrefix:@"⚠"] ? [UIColor colorWithRed:1.0 green:0.839 blue:0.039 alpha:1]
+                                                          : [UIColor colorWithRed:1.0 green:0.271 blue:0.227 alpha:1];
+        return cell;
+    }
+
+    cell.textLabel.numberOfLines = 1;
+    cell.textLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    cell.textLabel.text = name;
+    if ([name isEqualToString:@".."]) cell.textLabel.textColor = XCDim();
+    else if ([name hasSuffix:@"/"]) cell.textLabel.textColor = [UIColor colorWithRed:0.788 green:0.635 blue:0.153 alpha:1];
+    else cell.textLabel.textColor = XCText();
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSString *name = self.rows[(NSUInteger)indexPath.row];
+
+    if (self.navTab == 1) {
+        if ((NSUInteger)indexPath.row < self.problems.count) {
+            NSDictionary *p = self.problems[(NSUInteger)indexPath.row];
+            NSString *file = p[@"file"];
+            if (!XCExists(file)) file = [self.projectRoot stringByAppendingPathComponent:[file lastPathComponent]];
+            if (XCExists(file)) {
+                [self openFile:file];
+                NSRange r = XCRangeForLine(self.editor.text, [p[@"line"] integerValue]);
+                [self.editor setSelectedRange:r];
+                [self.editor scrollRangeToVisible:r];
+            }
+        }
+        return;
+    }
+
+    if ([name isEqualToString:@".."]) {
+        [self saveIfDirty];
+        self.listDir = [self.listDir stringByDeletingLastPathComponent];
+        [self reloadList];
+        return;
+    }
+    NSString *full = [self.listDir stringByAppendingPathComponent:name];
+    if ([name hasSuffix:@"/"]) {
+        [self saveIfDirty];
+        self.listDir = [full stringByStandardizingPath];
+        [self reloadList];
+        return;
+    }
+    [self openFile:full];
+}
+
+#pragma mark - 文件操作
+
+- (void)openFile:(NSString *)path {
+    if (!XCExists(path)) return;
+    [self saveIfDirty];
+
+    // 大于 1MB 的文件不打开
+    NSDictionary *attr = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
+    if ([attr[NSFileSize] unsignedLongLongValue] > 1024 * 1024) {
+        [self flash:@"文件太大，不在编辑器里打开"];
+        return;
+    }
+    NSString *txt = XCReadText(path);
+    if (!txt) {
+        [self flash:@"读不了（可能是二进制）"];
+        return;
+    }
+    self.openFile = path;
+    self.projectRoot = [self projectRootFor:path];
+    self.editor.text = txt;
+    self.editor.contentOffset = CGPointZero;
+    self.dirty = NO;
+    self.tabLbl.text = [path lastPathComponent];
+    {
+        NSString *rel = [path stringByReplacingOccurrencesOfString:XCRootDir withString:@""];
+        rel = [rel stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
+        self.crumbLbl.text = [rel stringByReplacingOccurrencesOfString:@"/" withString:@" › "];
+    }
+    [self applySyntax];
+    [self.gutter setNeedsDisplay];
+    [self updateStatus];
+}
+
+- (void)saveIfDirty {
+    if (!self.dirty || !self.openFile) return;
+    if (XCWriteText(self.openFile, self.editor.text)) {
+        self.dirty = NO;
+    }
+}
+
+- (void)onSave {
+    if (!self.openFile) { [self flash:@"没打开文件"]; return; }
+    if (XCWriteText(self.openFile, self.editor.text)) {
+        self.dirty = NO;
+        [self flash:@"已保存"];
+    } else {
+        [self flash:@"保存失败"];
+    }
+}
+
+- (NSString *)projectRootFor:(NSString *)file {
+    NSString *d = [file stringByDeletingLastPathComponent];
+    for (int i = 0; i < 10; i++) {
+        if (XCExists([d stringByAppendingPathComponent:@"xc_build.sh"]) ||
+            XCExists([d stringByAppendingPathComponent:@"Makefile"])) {
+            return d;
+        }
+        NSString *up = [d stringByDeletingLastPathComponent];
+        if ([up isEqualToString:d] || up.length < XCRootDir.length) break;
+        d = up;
+    }
+    return [file stringByDeletingLastPathComponent];
+}
+
+#pragma mark - 语法着色
+
+- (void)textViewDidChange:(UITextView *)textView {
+    self.dirty = YES;
+    [self.gutter setNeedsDisplay];
+    [self updateStatus];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                             selector:@selector(applySyntax)
+                                               object:nil];
+    [self performSelector:@selector(applySyntax) withObject:nil afterDelay:0.4];
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (scrollView == self.editor) [self.gutter setNeedsDisplay];
+}
+
+- (void)applySyntax {
+    UITextView *tv = self.editor;
+    NSTextStorage *ts = tv.textStorage;
+    if (!ts || ts.length == 0) return;
+    if (ts.length > 150000) return;     // 大文件不做高亮，避免卡顿
+
+    UIFont *mono = tv.font ?: [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
+    NSDictionary *base = @{
+        NSFontAttributeName : mono,
+        NSForegroundColorAttributeName : XCText()
+    };
+
+    [ts beginEditing];
+    [ts setAttributes:base range:NSMakeRange(0, ts.length)];
+
+    NSString *text = ts.string;
+    NSRange all = NSMakeRange(0, text.length);
+
+    void (^paint)(NSString *, UIColor *, NSUInteger) = ^(NSString *pat, UIColor *color, NSUInteger opts) {
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pat
+                                                                          options:opts
+                                                                            error:NULL];
+        if (!re) return;
+        [re enumerateMatchesInString:text options:0 range:all usingBlock:^(NSTextCheckingResult *m,
+                                                                        NSMatchingFlags flags,
+                                                                        BOOL *stop) {
+            if (m.range.location == NSNotFound) return;
+            if (NSMaxRange(m.range) > text.length) return;
+            [ts addAttribute:NSForegroundColorAttributeName value:color range:m.range];
+        }];
+    };
+
+    // 字符串 → 注释 → 关键字（后者覆盖前者）
+    paint(@"@?\"(?:\\\\.|[^\"\\\\])*\"", [UIColor systemRedColor], 0);
+    paint(@"//[^\n]*", [UIColor systemGreenColor], 0);
+    paint(@"#[ \t]*[a-z]+", [UIColor systemPurpleColor], 0);
+    paint(@"\\b(if|else|for|while|do|switch|case|break|continue|return|default|"
+          @"void|int|char|float|double|long|short|signed|unsigned|const|static|"
+          @"struct|enum|typedef|sizeof|BOOL|YES|NO|nil|NULL|self|super|"
+          @"@interface|@implementation|@end|@property|@synthesize|@autoreleasepool|"
+          @"@try|@catch|@finally|@selector|@protocol|@class|"
+          @"NSString|NSArray|NSDictionary|NSMutableArray|NSMutableDictionary|"
+          @"UIView|UIViewController|UIWindow|UIColor|UIFont|UILabel|UIButton)\\b",
+          [UIColor systemPinkColor], 0);
+
+    [ts endEditing];
+}
+
+#pragma mark - 新建项目
+
+- (void)onNew {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"新建项目"
+                                                                message:@"选择模板"
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"App（ObjC/UIKit → IPA）"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) {
+        [weakSelf promptProjectNameFor:@"app"];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Tweak（Theos/Logos → deb）"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) {
+        [weakSelf promptProjectNameFor:@"tweak"];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消"
+                                           style:UIAlertActionStyleCancel
+                                         handler:nil]];
+    ac.popoverPresentationController.sourceView = self.view;
+    ac.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width * 0.5, 60, 1, 1);
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)promptProjectNameFor:(NSString *)kind {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"项目名"
+                                                                 message:@"只允许字母、数字、下划线，字母开头"
+                                                          preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = (kind.length && [kind isEqualToString:@"tweak"]) ? @"MyTweak" : @"MyApp";
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    }];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"创建"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) {
+        NSString *name = ac.textFields.firstObject.text;
+        if (![weakSelf validName:name]) {
+            [weakSelf flash:@"名字不合规"];
+            return;
+        }
+        NSError *err = nil;
+        if ([weakSelf createProject:name kind:kind error:&err]) {
+            [weakSelf flash:[NSString stringWithFormat:@"已创建 %@", name]];
+        } else {
+            [weakSelf flash:err.localizedDescription ?: @"创建失败"];
+        }
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (BOOL)validName:(NSString *)s {
+    if (s.length < 1 || s.length > 32) return NO;
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^[A-Za-z][A-Za-z0-9_]*$"
+                                                                      options:0
+                                                                        error:NULL];
+    return [re numberOfMatchesInString:s options:0 range:NSMakeRange(0, s.length)] == 1;
+}
+
+- (BOOL)createProject:(NSString *)name kind:(NSString *)kind error:(NSError **)error {
+    NSString *tpl = [XCTplDir stringByAppendingPathComponent:kind];
+    if (!XCIsDir(tpl)) {
+        if (error) *error = [NSError errorWithDomain:@"xcpad"
+                                                code:1
+                                            userInfo:@{NSLocalizedDescriptionKey :
+                                                           @"缺少模板目录，请先跑 install-ide.sh"}];
+        return NO;
+    }
+    NSString *dst = [XCRootDir stringByAppendingPathComponent:name];
+    if (XCExists(dst)) {
+        if (error) *error = [NSError errorWithDomain:@"xcpad"
+                                                code:2
+                                            userInfo:@{NSLocalizedDescriptionKey : @"项目已存在"}];
+        return NO;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm copyItemAtPath:tpl toPath:dst error:error]) return NO;
+
+    NSString *bundle = [NSString stringWithFormat:@"com.fujiang.%@",
+                        [name lowercaseString]];
+
+    for (NSString *rel in XCWalk(dst)) {
+        NSString *full = [dst stringByAppendingPathComponent:rel];
+        if (XCIsDir(full)) continue;
+        NSDictionary *attr = [fm attributesOfItemAtPath:full error:NULL];
+        if ([attr[NSFileSize] unsignedLongLongValue] > 512 * 1024) continue;
+        NSString *txt = XCReadText(full);
+        if (!txt) continue;
+        txt = [txt stringByReplacingOccurrencesOfString:@"__APPNAME__" withString:name];
+        txt = [txt stringByReplacingOccurrencesOfString:@"__BUNDLEID__" withString:bundle];
+        txt = [txt stringByReplacingOccurrencesOfString:@"__MINIOS__" withString:@"14.0"];
+        XCWriteText(full, txt);
+    }
+    NSString *bs = [dst stringByAppendingPathComponent:@"xc_build.sh"];
+    if (XCExists(bs)) XCChmodX(bs);
+
+    // 切到新项目并打开入口文件
+    self.listDir = dst;
+    self.projectRoot = dst;
+    [self reloadList];
+    NSString *entry = [dst stringByAppendingPathComponent:
+                       ([kind isEqualToString:@"tweak"] ? @"Tweak.xm" : @"main.m")];
+    if (XCExists(entry)) [self openFile:entry];
+    return YES;
+}
+
+#pragma mark - 构建
+
+- (void)onBuild {
+    [self buildThenInstall:NO];
+}
+
+- (void)onInstall {
+    [self buildThenInstall:YES];
+}
+
+- (void)buildThenInstall:(BOOL)installAfter {
+    if (self.building) { [self flash:@"正在构建…"]; return; }
+    [self saveIfDirty];
+
+    NSString *root = self.projectRoot;
+    if (!root || !XCIsDir(root)) { [self flash:@"先打开一个项目文件"]; return; }
+
+    NSString *cmd = nil;
+    if (XCExists([root stringByAppendingPathComponent:@"xc_build.sh"])) {
+        cmd = @"sh ./xc_build.sh";
+    } else if (XCExists([root stringByAppendingPathComponent:@"Makefile"])) {
+        cmd = @"make package FINALPACKAGE=1 2>&1";
+    }
+    if (!cmd) { [self flash:@"项目里没有 xc_build.sh 或 Makefile"]; return; }
+
+    self.building = YES;
+    self.pendingInstall = installAfter;
+    [self.problems removeAllObjects];
+    [self clearConsole];
+    [self setConsoleVisible:YES];
+
+    NSString *env = [NSString stringWithFormat:
+        @"export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
+        @"export THEOS=%@\n"
+        @"export THEOS_PACKAGE_SCHEME=rootless\n"
+        @"export ARCH=%@\n"
+        @"export XCP_ROUTE=%@\n"
+        @"export XCPAD=1\n", XCTheosDir, self.buildArch ?: @"arm64", self.routeChoice ?: @"auto"];
+
+    NSString *script = [NSString stringWithFormat:@"%@\ncd %@ || exit 1\n%@\n",
+                        env, XCQ(root), cmd];
+
+    [self logLine:[NSString stringWithFormat:@"$ cd %@", root] color:[UIColor systemGrayColor]];
+    [self logLine:[NSString stringWithFormat:@"$ %@", cmd] color:[UIColor systemGrayColor]];
+
+    __weak typeof(self) weakSelf = self;
+    [XCRunner run:script
+             env:nil
+           title:@"build"
+          onLine:^(NSString *line) {
+        [weakSelf handleOutputLine:line];
+    }
+          onDone:^(int status) {
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (!self2) return;
+        self2.building = NO;
+        if (status == 0) {
+            [self2 logLine:@"✓ 构建成功" color:[UIColor systemGreenColor]];
+            self2.status.text = @"构建成功";
+            if (self2.pendingInstall) {
+                self2.pendingInstall = NO;
+                [self2 doInstall];
+            }
+        } else {
+            [self2 logLine:[NSString stringWithFormat:@"✗ 构建失败（exit %d）", status]
+                     color:[UIColor systemRedColor]];
+            self2.status.text = [NSString stringWithFormat:@"构建失败 %d / 错误 %lu",
+                                 status, (unsigned long)self2.problems.count];
+            self2.pendingInstall = NO;
+        }
+    }];
+}
+
+- (void)handleOutputLine:(NSString *)line {
+    UIColor *c = [UIColor colorWithWhite:0.92 alpha:1.0];
+    NSRegularExpression *re = [NSRegularExpression
+        regularExpressionWithPattern:@"^(.+?):([0-9]+):([0-9]+): (error|warning|note|fatal error): (.+)$"
+                             options:0
+                               error:NULL];
+    NSTextCheckingResult *m = [re firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
+    if (m) {
+        NSString *file = [line substringWithRange:[m rangeAtIndex:1]];
+        NSInteger ln  = [[line substringWithRange:[m rangeAtIndex:2]] integerValue];
+        NSInteger col = [[line substringWithRange:[m rangeAtIndex:3]] integerValue];
+        NSString *sev = [line substringWithRange:[m rangeAtIndex:4]];
+        NSString *msg = [line substringWithRange:[m rangeAtIndex:5]];
+        if (![sev isEqualToString:@"note"]) {
+            [self.problems addObject:@{@"file" : file, @"line" : @(ln),
+                                       @"col" : @(col), @"sev" : sev, @"msg" : msg}];
+        }
+        c = [sev hasPrefix:@"error"] ? [UIColor systemRedColor] : [UIColor systemYellowColor];
+        self.status.text = [NSString stringWithFormat:@"%@:%ld:%ld %@", [file lastPathComponent], (long)ln, (long)col, sev];
+    } else if ([line hasPrefix:@"✓"] || [line hasPrefix:@"OK:"] || [line rangeOfString:@"构建成功"].location != NSNotFound) {
+        c = [UIColor systemGreenColor];
+    } else if ([line rangeOfString:@"错误"].location != NSNotFound ||
+               [line rangeOfString:@"error:"].location != NSNotFound) {
+        c = [UIColor systemRedColor];
+    }
+    [self logLine:line color:c];
+}
+
+#pragma mark - 安装
+
+- (void)doInstall {
+    NSString *root = self.projectRoot;
+    if (!root) { [self flash:@"没有项目"]; return; }
+
+    NSArray<NSString *> *dirs = @[ [root stringByAppendingPathComponent:@"build"],
+                                   [root stringByAppendingPathComponent:@"packages"] ];
+    NSString *best = nil;
+    NSDate *bestDate = nil;
+    for (NSString *d in dirs) {
+        for (NSString *name in XCList(d)) {
+            if (!([name hasSuffix:@".deb"] || [name hasSuffix:@".ipa"] || [name hasSuffix:@".app"])) continue;
+            NSString *full = [d stringByAppendingPathComponent:name];
+            NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:full error:NULL];
+            NSDate *date = a[NSFileModificationDate];
+            if (!bestDate || [date compare:bestDate] == NSOrderedDescending) {
+                bestDate = date;
+                best = full;
+            }
+        }
+    }
+    if (!best) { [self flash:@"没找到 .ipa / .deb / .app"]; return; }
+
+    NSString *ent = [root stringByAppendingPathComponent:@"entitlements.plist"];
+    NSString *script = nil;
+
+    if ([best hasSuffix:@".deb"]) {
+        script = [NSString stringWithFormat:
+            @"export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
+            @"set -e\n"
+            @"echo '==> dpkg -i %@'\n"
+            @"dpkg -i %@\n"
+            @"(/var/jb/usr/bin/sbreload >/dev/null 2>&1 || killall -9 SpringBoard) &\n"
+            @"echo '✓ 已安装 deb，正在注销桌面'\n", XCQ(best), XCQ(best)];
+    } else {
+        // 安装优先级（按实机报告）：TrollStore(uiopen) → 特权目录 + uicache
+        NSString *tryTroll = [best hasSuffix:@".ipa"] ? [NSString stringWithFormat:
+            @"if [ -x /var/jb/usr/bin/uiopen ] || command -v uiopen >/dev/null 2>&1; then\n"
+            @"  echo '==> 先试 TrollStore: uiopen'\n"
+            @"  uiopen --url \"apple-magnifier://install?url=file://%@\" >/dev/null 2>&1 && {\n"
+            @"    echo '✓ 已交给 TrollStore 安装，看桌面'\n"
+            @"    exit 0\n"
+            @"  }\n"
+            @"  echo '    uiopen 没成功，回退到 /var/jb/Applications'\n"
+            @"fi\n", best] : @"";
+
+        NSString *src = best;
+        NSString *unzip = @"";
+        if ([best hasSuffix:@".ipa"]) {
+            src = @"/tmp/xcpad-install-payload";
+            unzip = [NSString stringWithFormat:
+                @"rm -rf /tmp/xc_ipd /tmp/xcpad-install-payload\n"
+                @"mkdir -p /tmp/xc_ipd\n"
+                @"unzip -q -o %@ -d /tmp/xc_ipd 2>/dev/null || python3 -c \"import zipfile,sys;zipfile.ZipFile(sys.argv[1]).extractall('/tmp/xc_ipd')\" %@\n"
+                @"APP=$(ls -d /tmp/xc_ipd/Payload/*.app 2>/dev/null | head -1)\n"
+                @"[ -n \"$APP\" ] || { echo '错误: IPA 里没有 Payload/*.app'; exit 1; }\n"
+                @"rm -rf /tmp/xcpad-install-payload\n"
+                @"mv \"$APP\" /tmp/xcpad-install-payload\n", XCQ(best), XCQ(best)];
+        }
+        NSString *sign = XCExists(ent)
+            ? [NSString stringWithFormat:
+                   @"ldid -S%@ \"/var/jb/Applications/$NAME.app/$NAME\" 2>/dev/null || true\n", XCQ(ent)]
+            : @"ldid -S \"/var/jb/Applications/$NAME.app/$NAME\" 2>/dev/null || true\n";
+
+        script = [NSString stringWithFormat:
+            @"export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
+            @"set -e\n"
+            @"%@"
+            @"%@"
+            @"APP=%@\n"
+            @"NAME=$(basename \"$APP\" .app)\n"
+            @"echo \"==> 安装 $NAME\"\n"
+            @"mkdir -p /var/jb/Applications\n"
+            @"rm -rf \"/var/jb/Applications/$NAME.app\"\n"
+            @"cp -R \"$APP\" \"/var/jb/Applications/$NAME.app\"\n"
+            @"chmod -R 0755 \"/var/jb/Applications/$NAME.app\"\n"
+            @"%@"
+            @"chmod 0755 \"/var/jb/Applications/$NAME.app/$NAME\" 2>/dev/null || true\n"
+            @"/var/jb/usr/bin/uicache -p \"/var/jb/Applications/$NAME.app\" 2>/dev/null || true\n"
+            @"echo \"✓ 已装到 /var/jb/Applications/$NAME.app，回桌面看图标\"\n", tryTroll, unzip, XCQ(src), sign];
+    }
+
+    [self setConsoleVisible:YES];
+    [self logLine:@"$ 安装产物…" color:[UIColor systemGrayColor]];
+    __weak typeof(self) weakSelf = self;
+    [XCRunner run:script
+             env:nil
+           title:@"install"
+          onLine:^(NSString *line) { [weakSelf logLine:line color:[UIColor colorWithWhite:0.92 alpha:1.0]]; }
+          onDone:^(int status) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        if (status == 0) {
+            [s logLine:@"✓ 安装完成" color:[UIColor systemGreenColor]];
+            s.status.text = @"安装完成";
+        } else {
+            [s logLine:[NSString stringWithFormat:@"✗ 安装失败 exit %d", status]
+                 color:[UIColor systemRedColor]];
+            s.status.text = @"安装失败";
+        }
+    }];
+}
+
+#pragma mark - 日志 / 状态
+
+- (void)clearConsole {
+    self.console.textStorage.string = @"";
+}
+
+- (void)logLine:(NSString *)line color:(UIColor *)color {
+    if (!line) return;
+    NSString *text = [line stringByAppendingString:@"\n"];
+    NSDictionary *attrs = @{
+        NSFontAttributeName : self.console.font ?: [UIFont monospacedSystemFontOfSize:10.5],
+        NSForegroundColorAttributeName : color ?: [UIColor whiteColor]
+    };
+    NSAttributedString *as = [[NSAttributedString alloc] initWithString:text attributes:attrs];
+    [[self.console textStorage] appendAttributedString:as];
+    if (self.console.textStorage.length > 2) {
+        [self.console scrollRangeToVisible:NSMakeRange(self.console.textStorage.length - 1, 1)];
+    }
+}
+
+- (void)setConsoleVisible:(BOOL)v {
+    // 注意：这是 property 的 setter，必须直接写 ivar，否则递归
+    if (_consoleVisible == v) return;
+    _consoleVisible = v;
+    self.console.hidden = !v;
+    [self.view setNeedsLayout];
+}
+
+- (void)onToggleConsole {
+    [self setConsoleVisible:!self.consoleVisible];
+}
+
+- (void)onJumpError {
+    if (!self.problems.count) { [self flash:@"没有编译错误"]; return; }
+    NSDictionary *p = self.problems.firstObject;
+    NSString *file = p[@"file"];
+    if (!XCExists(file)) file = [self.projectRoot stringByAppendingPathComponent:[file lastPathComponent]];
+    if (!XCExists(file)) { [self flash:@"找不到出错文件"]; return; }
+    [self openFile:file];
+    NSInteger line = [p[@"line"] integerValue];
+    NSRange r = XCRangeForLine(self.editor.text, line);
+    [self.editor setSelectedRange:r];
+    [self.editor scrollRangeToVisible:r];
+    [self.editor becomeFirstResponder];
+    self.status.text = [NSString stringWithFormat:@"→ %@:%ld %@", [file lastPathComponent], (long)line, p[@"msg"]];
+}
+
+#pragma mark - 编译路线（两条都留，用户自己挑）
+
+- (NSString *)routeLabel {
+    if ([self.routeChoice isEqualToString:@"b"]) return @"路线·B";
+    if ([self.routeChoice isEqualToString:@"a"]) return @"路线·A";
+    return @"路线·自动";
+}
+
+- (void)refreshRouteBtn {
+    [self.routeBtn setTitle:[self routeLabel] forState:UIControlStateNormal];
+}
+
+- (void)onRoute {
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"编译路线"
+                         message:@"A 原生（越狱工具链）/ B TheosLab（内嵌 Linux），两条都留着，你自己挑"
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+
+    void (^add)(NSString *, NSString *) = ^(NSString *title, NSString *val) {
+        [ac addAction:[UIAlertAction actionWithTitle:title
+                                               style:UIAlertActionStyleDefault
+                                             handler:^(UIAlertAction *a) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.routeChoice = val;
+            XCEnsureDir(@"/var/jb/opt/xcpad");
+            XCWriteText(@"/var/jb/opt/xcpad/route.choice", [val stringByAppendingString:@"\n"]);
+            [s refreshRouteBtn];
+            if ([val isEqualToString:@"b"]) {
+                [s flash:@"已记下 B：App 内跑不了内嵌 Linux，请用 xcp-serve + Safari"];
+            } else {
+                [s flash:[NSString stringWithFormat:@"路线：%@", [s routeLabel]]];
+            }
+        }]];
+    };
+    add(@"A 原生（越狱工具链）", @"a");
+    add(@"B TheosLab（内嵌 Linux）", @"b");
+    add(@"自动（A 可用走 A）", @"auto");
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = self.routeBtn ?: self.view;
+        ac.popoverPresentationController.sourceRect = self.routeBtn ? self.routeBtn.bounds
+                                                                   : CGRectMake(self.view.bounds.size.width / 2, 40, 1, 1);
+    }
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)updateStatus {
+    if (self.building) return;
+    NSString *f = self.openFile ? [self.openFile lastPathComponent] : @"未打开文件";
+    NSInteger line = 1, col = 1;
+    NSString *text = self.editor.text ?: @"";
+    NSUInteger sel = self.editor.selectedRange.location;
+    if (sel > text.length) sel = text.length;
+    for (NSUInteger i = 0; i < sel; i++) {
+        if ([text characterAtIndex:i] == '\n') { line++; col = 1; }
+        else { col++; }
+    }
+    NSString *proj = self.projectRoot ? [self.projectRoot lastPathComponent] : @"-";
+    self.status.text = [NSString stringWithFormat:@"Ln %ld, Col %ld   %@   %@  %@",
+                        (long)line, (long)col, proj, f,
+                        self.dirty ? @"● 未保存" : @"已保存"];
+    NSString *rt = [self.routeChoice isEqualToString:@"b"] ? @"路线 B"
+                 : ([self.routeChoice isEqualToString:@"a"] ? @"路线 A" : @"路线 自动");
+    self.statusRight.text = [NSString stringWithFormat:@"%@   %@", rt, self.sdkLabel ?: @"SDK 自动"];
+}
+
+- (void)flash:(NSString *)msg {
+    self.status.text = msg ?: @"";
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self updateStatus];
+    });
+}
+
+@end
+
+// ---------------------------------------------------------------------------
+// AppDelegate
+// ---------------------------------------------------------------------------
+@interface XCAppDelegate : UIResponder <UIApplicationDelegate>
+@property (nonatomic, strong) UIWindow *window;
+@property (nonatomic, strong) XCRootController *root;
+@end
+
+@implementation XCAppDelegate
+
+- (BOOL)application:(UIApplication *)application
+didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    self.window.backgroundColor = XCBg();
+    if (@available(iOS 13.0, *)) self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.root = [[XCRootController alloc] initWithNibName:nil bundle:nil];
+    self.window.rootViewController = self.root;
+    [self.window makeKeyAndVisible];
+    return YES;
+}
+
+@end
+
+int main(int argc, char *argv[]) {
+    @autoreleasepool {
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass([XCAppDelegate class]));
+    }
+}

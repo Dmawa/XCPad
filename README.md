@@ -1,0 +1,205 @@
+# XCPad —— iPad 上的「Xcode」
+
+> 参考项目：[ain666nb/Open-ios-compiler](https://github.com/ain666nb/Open-ios-compiler)（Theos Lab）
+> 本仓库两套实现，**按你的机器选一条**：
+
+| 你的机器 | 走哪条 | 从哪看 |
+|---|---|---|
+| **已越狱**（rootless，有 `/var/jb`） | 原生工具链 + 守护进程编译 + 网页/App 编辑器 | 本文件 → [`docs/越狱实测-技术要点.md`](docs/越狱实测-技术要点.md) |
+| **未越狱 / 不想越狱** | 复刻 TheosLab：内嵌 ARM64 Linux + Theos | [`jailed/README.md`](jailed/README.md) |
+| 装不上想按报错查 | 按字母查 | [`docs/排错.md`](docs/排错.md) |
+
+---
+
+# 路线 A：已越狱（你的情况）
+
+一句话：**把 clang、ld64、ldid、Make、Perl 装进 `/var/jb`，编译发生在 CLI 进程里，IDE 只是个前端。**
+不联网、不背虚拟机、产物直接上桌面。
+
+## A0. 先认清一件事（这条错了后面全白干）
+
+**沙盒 App 里编译不了。** 实测三组结论：
+
+1. 想让 App 能 `spawn` 子进程 → 必须加 `no-sandbox` / `no-container` → **App 装了起不来**（launchd 直接拒）。
+2. 不加 → 沙盒内 `exec` 被拦、`jbclient init=-1`，调不动 jailbreakd。
+3. 唯一同时「能编译」又「能跑」的形态是**特权 CLI 进程**（`/var/jb/Applications` 里带特权 entitlement 的那种，Filza 同款）。
+
+所以本项目的架构是：
+
+```
+Safari / XCPad.app            ← 只做编辑、看日志、点按钮
+        │  HTTP + SSE :8231
+        ▼
+xcpd（python3 守护进程，root CLI 起）  ← 真正的编译/签名/安装在这里
+        │  posix_spawn
+        ▼
+clang 14 ─ ld64 ─ ldid ─ python3(zip)
+```
+
+## A1. 环境核对
+
+NewTerm 3（Sileo 装 `newterm`）里：
+
+```sh
+id                      # mobile / uid 501
+ls -d /var/jb           # 必须存在
+ls /var/jb/basebin/jbctl        # 有 → roothide 型越狱
+ls /usr/share/SDKs/iPhoneOS.sdk # 有 → 系统自带 SDK，别下 234MB 了
+clang --version         # 没有就先跑安装
+```
+
+## A2. 安装
+
+把整个 `xcpad/` 传进 iPad（隔空投送 / 文件 App / `scp`），然后：
+
+```sh
+cd /var/mobile/Documents/xcpad
+sh install.sh
+```
+
+| 步 | 脚本 | 干什么 |
+|---|---|---|
+| 1 | `install/01-toolchain.sh` | `apt install theos-dependencies clang lld ld64 odcctools ldid make perl dpkg git curl unzip zip xz tar file plutil coreutils uikittools zstd python3`，并**补 `ld` 软链** |
+| 2 | `install/02-sdk.sh` | SDK 优先级：`/usr/share/SDKs/iPhoneOS.sdk` → 已装 → 才去下 234MB；`--download-sdk` 强制下载多版本 |
+| 3 | `install/03-theos.sh` | clone Theos（shallow）+ 软链 SDK + 写 `profile.d` |
+| 4 | `install/04-runtime.sh` | 模板、`xcp`、`xcp-serve`、`xcpd.py`、`ipa.py`、Web IDE、`DemoApp` |
+| 5 | `ide/build-ide.sh` | 用设备自己的 clang 编 IDE（可选，见 A3 形态） |
+
+体检（会**真的编译并链接一个 ObjC 程序**）：
+
+```sh
+xcp doctor
+```
+
+## A3. 三种形态，按你想要的程度挑
+
+| 形态 | 怎么装 | 能编译吗 | 适用 |
+|---|---|---|---|
+| **A. 守护进程 + Safari**（推荐） | `xcp-serve start` → Safari 开 `http://127.0.0.1:8231` | ✅ 能 | 想要完整体验，不折腾签名 |
+| **B. 桌面 App（TrollStore）** | `sh ide/build-ide.sh --trollstore` | ❌ 只编辑 | 想在桌面点开、Files 里管工程 |
+| **C. 桌面 App（特权安装）** | `sh ide/build-ide.sh` | ⚠️ 起得来才有 | 敢试特权签名的（有回退提示） |
+
+Web IDE 实测长这样（本机跑通截图，构建日志区用 SSE 实时推）：
+
+![文件树](.preview/01-tree.png)
+![编辑](.preview/02-file.png)
+![构建](.preview/03-build.png)
+
+## A3.5 两条路线 + SDK：界面里自己选（不写死）
+
+网页 IDE 顶栏右边两个下拉，选完记在浏览器里：
+
+| 控件 | 选项 | 说明 |
+|---|---|---|
+| **路线** | `A 原生` / `B TheosLab` / `自动` | 不可用的那条会标「（不可用）」并提示缺什么；`自动` = A 能用就用 A |
+| **SDK** | `SDK 自动` / `iPhoneOS16.4 · 设备自带` / `iPhoneOS16.5 · Theos` … | 手选哪个版本就用哪个（`SDK=` 环境变量传给 `xc_build.sh`） |
+
+命令行等价物（写进 `/var/jb/opt/xcpad/*.choice`，守护进程重启后读到）：
+
+```sh
+xcp sdk list                 # 列全部 SDK（设备自带 + 已下载 + Theos）
+xcp sdk set 1                # 按序号选
+xcp sdk set /usr/share/SDKs/iPhoneOS.sdk
+xcp sdk set auto             # 回到自动（设备自带优先）
+xcp route a | b | auto       # 选编译路线
+sh install/02-sdk.sh --download   # 想多装几个版本就强制下载
+```
+
+桌面 App 里也有「路线」按钮（A/B/自动）。**注意**：App 内只能跑 A；选 B 只是记下偏好给守护进程用，App 会提示你走 Safari。
+
+选到不可用的路线会直接变红，构建时给出缺什么（下面是本机实测：B 缺运行时，日志里写明要装什么）：
+
+![路线与 SDK 选择](.preview/04-route-sdk.png)
+
+## A4. 日常用法
+
+```sh
+xcp-serve start           # 起守护进程（后台）
+xcp-serve status          # 看状态
+xcp-serve stop
+
+xcp doctor                # 体检
+xcp new MyApp app         # 建 App 工程（→ IPA）
+xcp new MyTweak tweak     # 建 Tweak 工程（→ deb）
+xcp build MyApp           # 编译
+xcp run MyApp             # 编译 + 安装
+xcp install build/MyApp.ipa
+xcp list                  # 列工程
+xcp sdk                   # 看可用 SDK
+```
+
+产物：
+
+- App：`build/MyApp.ipa`（`Payload/MyApp.app` + `PkgInfo` = `APPL????`，`python3 ipa.py` 打包，不依赖 `zip`）
+- Tweak：`packages/*.deb`（`make package`，rootless 布局）
+
+## A5. 装到桌面的三条路（实测有效顺序）
+
+1. **TrollStore**：`uiopen --url "apple-magnifier://install?url=file:///path/App.ipa"`
+   注意 `trollstorehelper` 那条路实测失败（err 166），别浪费时间。
+2. **特权目录**：`cp -R App.app /var/jb/Applications/` → `uicache -p` → 回桌面。
+3. **deb**：`dpkg -i xxx.deb` → `sbreload`。
+
+## A6. IPA / 签名两个坑（踩过）
+
+- 设备上**没有 `zip`** 命令就出不来 IPA → 用 `tools/ipa.py`（`zipfile`，补 `Payload/` 前缀、`external_attr` 存权限位）。
+- `platform-application` 单条**无效**，真正放行的是 `no-sandbox` / `no-container`；
+  但 App 带 `no-sandbox` 又起不来 → 这就是为什么编译必须放在 CLI 守护进程里。
+
+## A7. 能做到 / 做不到
+
+**能**：C / C++ / ObjC / ObjC++ 应用与插件、Logos Tweak、纯代码 UI、私有 API、`arm64` 与 `arm64e`（注入系统进程用 `-target arm64e-apple-ios16.0`）、离线全流程。
+
+**不能**：`storyboard`/`xib`/`xcassets`（没有 `ibtool`/`actool`）、`xcodebuild` 跑 `.xcodeproj`、上架 App Store。
+**Swift**：要 `apt install swift-5.7.1`（644MB）且把 `libswiftCore.dylib` 等复制进 `Frameworks/`，模板默认 ObjC。
+
+---
+
+# 路线 B：未越狱（TheosLab 复刻）
+
+内嵌 ARM64 Linux（IshEmbed 0.3.3）= iSH arm64 分支 + Alpine 3.19 aarch64 fakefs，
+里面跑 `clang17 + ld64.lld + Theos + ldid linux`，交叉产出 Mach-O，再签名装 IPA。
+
+完整复刻步骤、`bootstrap.sh` 里 clang shim 注入的四个参数、SDK tbd 的 `arm64e.x1-ios` 怎么抹、
+`artifacts.sh` 怎么按 `control`/`.app`/`.dylib` 自动判产物 —— 全在 **[`jailed/README.md`](jailed/README.md)**。
+
+代价先说清楚：慢（翻译层）、占地（rootfs 几百 MB）、arm64e 要额外链接器。
+
+---
+
+## 目录
+
+```
+xcpad/
+├── install.sh                越狱路线一键装
+├── install/01..04           工具链 / SDK / Theos / 运行时
+├── ide/                     单文件 ObjC IDE + 两套 entitlements + build-ide.sh
+├── tools/
+│   ├── xcp                  命令行（build/run/install/doctor…）
+│   ├── xcp-serve            xcpd 启停
+│   ├── xcpd.py              HTTP+SSE 守护进程（编译/签名/安装）
+│   ├── ipa.py               纯 python 打包 IPA
+│   └── web/index.html       单页 IDE
+├── templates/{app,tweak}    工程模板（含 xc_build.sh）
+├── jailed/README.md         非越狱 TheosLab 复刻
+└── docs/{越狱实测-技术要点,排错}.md
+```
+
+设备上的位置：
+
+```
+/var/jb/opt/theos               Theos
+/var/jb/opt/xcpad/sdks          SDK（软链到设备自带那个也行）
+/var/jb/opt/xcpad/templates     模板
+/var/jb/opt/xcpad/tools         xcpd.py / ipa.py / web
+/var/jb/usr/bin/xcp             命令行
+/var/jb/usr/bin/xcp-serve       守护进程启停
+/var/mobile/XCPad/              你的工程
+```
+
+## 许可
+
+- Theos GPL-3.0（[theos/theos](https://github.com/theos/theos)）
+- SDK 来自 [xybp888/iOS-SDKs](https://github.com/xybp888/iOS-SDKs) / [theos/sdks](https://github.com/theos/sdks)
+- ldid：Procursus 维护版（GPL-3.0）
+- 本项目的 IDE / 脚本：随便用，编译链全部来自 Procursus 源，无魔改二进制
