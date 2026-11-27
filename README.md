@@ -1,5 +1,8 @@
 # XCPad —— iPad 上的「Xcode」
 
+[![Build XCPad](https://github.com/Dmawa/XCPad/actions/workflows/build-ipa.yml/badge.svg)](https://github.com/Dmawa/XCPad/actions/workflows/build-ipa.yml)
+
+> 仓库：<https://github.com/Dmawa/XCPad> ｜ 现成 IPA：**Actions → Build XCPad → Artifacts → `XCPad-ipa`**（每次推送自动编，见 A3.2）
 > 参考项目：[ain666nb/Open-ios-compiler](https://github.com/ain666nb/Open-ios-compiler)（Theos Lab）
 > 本仓库两套实现，**按你的机器选一条**：
 
