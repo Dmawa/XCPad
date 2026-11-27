@@ -72,6 +72,7 @@ sh install.sh
 
 ```sh
 xcp doctor
+sh tools/xc-smoke.sh     # 更狠：C 编译+执行、ObjC App 编译+签名、可选装桌面，逐项 PASS/FAIL
 ```
 
 ## A3. 三种形态，按你想要的程度挑
