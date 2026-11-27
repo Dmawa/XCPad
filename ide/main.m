@@ -75,9 +75,24 @@ static BOOL XCEnsureDir(NSString *p) {
                                                            error:NULL];
 }
 
-static NSArray<NSString *> *XCList(NSString *dir) {
-    NSArray *a = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL];
+static NSArray<NSString *> *XCListErr(NSString *dir, NSString **outWhy) {
+    if (outWhy) *outWhy = nil;
+    NSError *e = nil;
+    NSArray *a = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:&e];
+    if (!a && outWhy) {
+        NSString *why = e.localizedFailureReason ?: e.localizedDescription;
+        *outWhy = why.length ? why : @"打不开";
+    }
     return a ?: @[];
+}
+
+static NSArray<NSString *> *XCList(NSString *dir) { return XCListErr(dir, NULL); }
+
+// 读不出目录时给原因（没权限 / 不存在），读得出来返回 nil
+static NSString *XCListWhy(NSString *dir) {
+    NSString *why = nil;
+    XCListErr(dir, &why);
+    return why;
 }
 
 static NSString *XCReadText(NSString *p) {
@@ -328,7 +343,11 @@ typedef void (^XCDoneBlock)(int status);
 @property (nonatomic, copy)   NSString *routeChoice;    // a 原生 / b TheosLab / auto
 @property (nonatomic, copy)   NSString *sdkLabel;       // 状态栏显示的 SDK
 @property (nonatomic, strong) UIButton *routeBtn;
+@property (nonatomic, strong) UIView *consoleHead;   // 调试区标题条
+@property (nonatomic, strong) UILabel *consoleTitle;
+@property (nonatomic, strong) UIView *vline;         // 左右分栏竖线
 @property (nonatomic, assign) BOOL consoleVisible;
+@property (nonatomic, assign) BOOL consoleHasOutput;
 @property (nonatomic, assign) BOOL dirty;
 @property (nonatomic, assign) BOOL building;
 @property (nonatomic, assign) BOOL pendingInstall;
@@ -339,6 +358,10 @@ typedef void (^XCDoneBlock)(int status);
 - (void)onBuild;
 - (void)onInstall;
 - (void)onToggleConsole;
+- (void)onClearConsole;
+- (void)onCommand;
+- (void)onPullRefresh;
+- (void)onBecameActive;
 - (void)onJumpError;
 - (void)onRoute;
 - (void)refreshRouteBtn;
@@ -356,6 +379,9 @@ typedef void (^XCDoneBlock)(int status);
 - (void)setConsoleVisible:(BOOL)v;
 - (void)logLine:(NSString *)line color:(UIColor *)color;
 - (void)handleOutputLine:(NSString *)line;
+- (NSString *)baseEnv;
+- (void)runCommand:(NSString *)cmd;
+- (BOOL)isHintRow:(NSString *)s;
 - (NSString *)projectRootFor:(NSString *)file;
 - (UIButton *)addButton:(NSString *)title action:(SEL)sel;
 - (void)promptProjectNameFor:(NSString *)kind;
@@ -410,6 +436,7 @@ typedef void (^XCDoneBlock)(int status);
     bBuild.backgroundColor = [UIColor colorWithRed:0.0510 green:0.2275 blue:0.4196 alpha:1];
     bBuild.layer.borderColor = [UIColor colorWithRed:0.1216 green:0.4353 blue:0.9216 alpha:1].CGColor;
     [self addButton:@"安装" action:@selector(onInstall)];
+    [self addButton:@"命令" action:@selector(onCommand)];
     [self addButton:@"日志" action:@selector(onToggleConsole)];
     [self addButton:@"错误" action:@selector(onJumpError)];
     self.routeBtn = [self addButton:@"路线" action:@selector(onRoute)];
@@ -449,7 +476,17 @@ typedef void (^XCDoneBlock)(int status);
     self.list.separatorInset = UIEdgeInsetsMake(0, 14, 0, 0);
     self.list.rowHeight = 34;
     self.list.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+    if (@available(iOS 11.0, *)) self.list.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [self.view addSubview:self.list];
+
+    UIRefreshControl *rc = [[UIRefreshControl alloc] init];
+    [rc addTarget:self action:@selector(onPullRefresh) forControlEvents:UIControlEventValueChanged];
+    self.list.refreshControl = rc;
+
+    // 左右分栏竖线：没有它，空编辑区跟左边糊成一整片黑
+    self.vline = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    self.vline.backgroundColor = XCLine();
+    [self.view addSubview:self.vline];
 
     // ---- 文件标签条 + 面包屑 ----
     self.tabBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
@@ -509,7 +546,36 @@ typedef void (^XCDoneBlock)(int status);
     self.console.textContainerInset = UIEdgeInsetsMake(6, 8, 6, 8);
     self.console.indicatorStyle = UIScrollViewIndicatorStyleWhite;
     self.console.hidden = YES;
+    if (@available(iOS 11.0, *)) self.console.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [self.view addSubview:self.console];
+
+    // 调试区标题条：空面板也要看得出是「调试区」，否则就是一块黑
+    self.consoleHead = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    self.consoleHead.backgroundColor = XCBar2();
+    self.consoleHead.hidden = YES;
+    [self.view addSubview:self.consoleHead];
+
+    self.consoleTitle = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    self.consoleTitle.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
+    self.consoleTitle.textColor = XCDim();
+    self.consoleTitle.text = @"调试区 · 构建输出";
+    [self.consoleHead addSubview:self.consoleTitle];
+
+    UIButton *bClearLog = [UIButton buttonWithType:UIButtonTypeCustom];
+    bClearLog.tag = 9301;
+    [bClearLog setTitle:@"清空" forState:UIControlStateNormal];
+    bClearLog.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
+    [bClearLog setTitleColor:XCDim() forState:UIControlStateNormal];
+    [bClearLog addTarget:self action:@selector(onClearConsole) forControlEvents:UIControlEventTouchUpInside];
+    [self.consoleHead addSubview:bClearLog];
+
+    UIButton *bHideLog = [UIButton buttonWithType:UIButtonTypeCustom];
+    bHideLog.tag = 9302;
+    [bHideLog setTitle:@"收起" forState:UIControlStateNormal];
+    bHideLog.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
+    [bHideLog setTitleColor:XCDim() forState:UIControlStateNormal];
+    [bHideLog addTarget:self action:@selector(onToggleConsole) forControlEvents:UIControlEventTouchUpInside];
+    [self.consoleHead addSubview:bHideLog];
 
     // ---- 状态栏 ----
     self.status = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
@@ -524,8 +590,21 @@ typedef void (^XCDoneBlock)(int status);
     self.statusRight.textAlignment = NSTextAlignmentRight;
     [self.view addSubview:self.statusRight];
 
+    self.tabLbl.textColor = XCDim2();
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onBecameActive)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
+
     [self reloadList];
     [self updateStatus];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    // 命令行在别处新建 / 删了项目，回到 App 能马上看到
+    [self reloadList];
 }
 
 - (UIButton *)addButton:(NSString *)title action:(SEL)sel {
@@ -551,10 +630,11 @@ typedef void (^XCDoneBlock)(int status);
     UIEdgeInsets safe = self.view.safeAreaInsets;
     CGFloat toolH = 48, navHeadH = 30, sectH = 18, tabH = 30, statusH = 22;
     CGFloat sideW = (W < 700) ? 190 : 244;
-    CGFloat consoleH = self.consoleVisible ? MIN(260, H * 0.30) : 0;
+    CGFloat consoleH = self.consoleVisible ? MIN(260, H * 0.28) : 0;
     CGFloat bodyTop = safe.top + toolH;
-    CGFloat bodyH = H - bodyTop - safe.bottom - statusH - consoleH;
-    if (bodyH < 120) bodyH = 120;
+    CGFloat bodyBottom = H - safe.bottom - statusH;    // 状态栏上沿
+    CGFloat fullH = MAX(120, bodyBottom - bodyTop);   // 左边栏一直铺到底
+    CGFloat bodyH = MAX(120, fullH - consoleH);       // 右边编辑区让出调试区
 
     self.header.frame = CGRectMake(0, safe.top, W, toolH);
     UIView *hline = [self.header viewWithTag:9101];
@@ -563,16 +643,29 @@ typedef void (^XCDoneBlock)(int status);
     self.navHead.frame = CGRectMake(0, bodyTop, sideW, navHeadH);
     self.seg.frame = CGRectMake((sideW - 132) * 0.5, (navHeadH - 24) * 0.5, 132, 24);
     self.sectLbl.frame = CGRectMake(10, bodyTop + navHeadH, sideW - 20, sectH);
-    self.list.frame = CGRectMake(0, bodyTop + navHeadH + sectH, sideW, bodyH - navHeadH - sectH);
+    self.list.frame = CGRectMake(0, bodyTop + navHeadH + sectH, sideW,
+                                 MAX(0, fullH - navHeadH - sectH));
+
+    self.vline.frame = CGRectMake(sideW - 0.5, bodyTop, 0.5, fullH);
 
     self.tabBar.frame = CGRectMake(sideW, bodyTop, W - sideW, tabH);
     self.tabLbl.frame = CGRectMake(0, 0, 120, tabH);
     self.crumbLbl.frame = CGRectMake(124, 0, MAX(0, W - sideW - 124 - 8), tabH);
 
-    self.gutter.frame = CGRectMake(sideW, bodyTop + tabH, 40, bodyH - tabH);
-    self.editor.frame = CGRectMake(sideW + 40, bodyTop + tabH, W - sideW - 40, bodyH - tabH);
+    self.gutter.frame = CGRectMake(sideW, bodyTop + tabH, 40, MAX(0, bodyH - tabH));
+    self.editor.frame = CGRectMake(sideW + 40, bodyTop + tabH, MAX(0, W - sideW - 40),
+                                   MAX(0, bodyH - tabH));
 
-    self.console.frame = CGRectMake(0, H - safe.bottom - statusH - consoleH, W, consoleH);
+    // 调试区只占右半边（左栏要能一直到底），带 26 的标题条
+    CGFloat consoleTop = bodyBottom - consoleH;
+    self.consoleHead.frame = CGRectMake(sideW, consoleTop, W - sideW, consoleH > 0 ? 26 : 0);
+    self.consoleTitle.frame = CGRectMake(10, 0, 220, 26);
+    UIButton *bc = [self.consoleHead viewWithTag:9301];
+    bc.frame = CGRectMake(W - sideW - 96, 0, 44, 26);
+    UIButton *bh = [self.consoleHead viewWithTag:9302];
+    bh.frame = CGRectMake(W - sideW - 48, 0, 44, 26);
+    self.console.frame = CGRectMake(sideW, consoleTop + 26, W - sideW, MAX(0, consoleH - 26));
+
     self.status.frame = CGRectMake(8, H - safe.bottom - statusH, W * 0.5 - 12, statusH);
     self.statusRight.frame = CGRectMake(W * 0.5 + 4, H - safe.bottom - statusH,
                                         W * 0.5 - 12, statusH);
@@ -613,6 +706,8 @@ typedef void (^XCDoneBlock)(int status);
                                   (long)[p[@"line"] integerValue],
                                   p[@"msg"]]];
         }
+        self.sectLbl.text = [NSString stringWithFormat:@"ISSUES  %lu",
+                             (unsigned long)self.problems.count];
         [self.list reloadData];
         return;
     }
@@ -635,7 +730,20 @@ typedef void (^XCDoneBlock)(int status);
         for (NSString *d in sd) [self.rows addObject:[d stringByAppendingString:@"/"]];
         [self.rows addObjectsFromArray:sf];
     }
-    if (self.rows.count == 0) [self.rows addObject:@"（空目录）"];
+    if (self.rows.count == 0) {
+        NSString *why = XCListWhy(self.listDir);
+        if (why) {
+            [self.rows addObject:@"⚠ 这个目录读不出来"];
+            [self.rows addObject:[NSString stringWithFormat:@"   %@", why]];
+        } else if ([self.listDir isEqualToString:XCRootDir]) {
+            [self.rows addObject:@"还没有项目"];
+            [self.rows addObject:@"点右上「新建」"];
+            [self.rows addObject:@"或用「命令」跑 xcp new"];
+        } else {
+            [self.rows addObject:@"（空目录）"];
+        }
+    }
+    self.sectLbl.text = [NSString stringWithFormat:@"PROJECT  %lu", (unsigned long)self.rows.count];
     [self.list reloadData];
     if (self.openFile && self.navTab == 0) {
         NSUInteger idx = NSNotFound;
@@ -652,6 +760,13 @@ typedef void (^XCDoneBlock)(int status);
     NSString *rel = [self.listDir stringByReplacingOccurrencesOfString:XCRootDir withString:@"~/XCPad"];
     self.titleLbl.text = (self.navTab == 1) ? @"问题" : rel;
     [self updateStatus];
+}
+
+- (BOOL)isHintRow:(NSString *)s {
+    if (!s.length) return YES;
+    if ([s hasSuffix:@"/"] && s.length > 1) return NO;
+    return [s hasPrefix:@"⚠"] || [s hasPrefix:@" "] || [s hasPrefix:@"（"] ||
+           [s hasPrefix:@"还没有项目"] || [s hasPrefix:@"点右上"] || [s hasPrefix:@"或用"];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -685,7 +800,9 @@ typedef void (^XCDoneBlock)(int status);
     cell.textLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     cell.textLabel.text = name;
     if ([name isEqualToString:@".."]) cell.textLabel.textColor = XCDim();
-    else if ([name isEqualToString:@"（空目录）"]) cell.textLabel.textColor = XCDim2();
+    else if ([self isHintRow:name]) cell.textLabel.textColor = [name hasPrefix:@"⚠"]
+                                        ? [UIColor colorWithRed:1.0 green:0.45 blue:0.42 alpha:1]
+                                        : XCDim2();
     else if ([name hasSuffix:@"/"]) cell.textLabel.textColor = [UIColor colorWithRed:0.788 green:0.635 blue:0.153 alpha:1];
     else cell.textLabel.textColor = XCText();
 
@@ -702,7 +819,7 @@ typedef void (^XCDoneBlock)(int status);
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSString *name = self.rows[(NSUInteger)indexPath.row];
-    if ([name isEqualToString:@"（空目录）"]) return;
+    if ([self isHintRow:name]) return;
 
     if (self.navTab == 1) {
         if ((NSUInteger)indexPath.row < self.problems.count) {
@@ -758,6 +875,7 @@ typedef void (^XCDoneBlock)(int status);
     self.editor.contentOffset = CGPointMake(0, 0);
     self.dirty = NO;
     self.tabLbl.text = [path lastPathComponent];
+    self.tabLbl.textColor = XCText();
     {
         NSString *rel = [path stringByReplacingOccurrencesOfString:XCRootDir withString:@""];
         rel = [rel stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
@@ -982,6 +1100,16 @@ typedef void (^XCDoneBlock)(int status);
     [self buildThenInstall:YES];
 }
 
+- (NSString *)baseEnv {
+    return [NSString stringWithFormat:
+        @"export PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
+        @"export THEOS=%@\n"
+        @"export THEOS_PACKAGE_SCHEME=rootless\n"
+        @"export ARCH=%@\n"
+        @"export XCP_ROUTE=%@\n"
+        @"export XCPAD=1\n", XCTheosDir, self.buildArch ?: @"arm64", self.routeChoice ?: @"auto"];
+}
+
 - (void)buildThenInstall:(BOOL)installAfter {
     if (self.building) { [self flash:@"正在构建…"]; return; }
     [self saveIfDirty];
@@ -1003,13 +1131,7 @@ typedef void (^XCDoneBlock)(int status);
     [self clearConsole];
     [self setConsoleVisible:YES];
 
-    NSString *env = [NSString stringWithFormat:
-        @"export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
-        @"export THEOS=%@\n"
-        @"export THEOS_PACKAGE_SCHEME=rootless\n"
-        @"export ARCH=%@\n"
-        @"export XCP_ROUTE=%@\n"
-        @"export XCPAD=1\n", XCTheosDir, self.buildArch ?: @"arm64", self.routeChoice ?: @"auto"];
+    NSString *env = [self baseEnv];
 
     NSString *script = [NSString stringWithFormat:@"%@\ncd %@ || exit 1\n%@\n",
                         env, XCQ(root), cmd];
@@ -1177,14 +1299,96 @@ typedef void (^XCDoneBlock)(int status);
     }];
 }
 
+#pragma mark - 手动跑命令（别拿编辑器当终端）
+
+- (void)onCommand {
+    if (self.building) { [self flash:@"还在跑，等它完"]; return; }
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"跑一条命令"
+                         message:@"和 SSH 里敲的一样，输出进调试区"
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"xcp doctor";
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    }];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"跑"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) {
+        [weakSelf runCommand:ac.textFields.firstObject.text];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)runCommand:(NSString *)cmd {
+    cmd = [cmd stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!cmd.length) return;
+    if (self.building) { [self flash:@"还在跑，等它完"]; return; }
+
+    [self saveIfDirty];
+    self.building = YES;
+    [self.problems removeAllObjects];
+    [self clearConsole];
+    [self setConsoleVisible:YES];
+    [self logLine:[NSString stringWithFormat:@"$ %@", cmd] color:[UIColor systemGrayColor]];
+
+    NSString *script = [[self baseEnv] stringByAppendingString:cmd];
+    __weak typeof(self) weakSelf = self;
+    [XCRunner run:script
+             env:nil
+           title:@"cmd"
+          onLine:^(NSString *line) { [weakSelf handleOutputLine:line]; }
+          onDone:^(int status) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.building = NO;
+        if (status == 0) {
+            [s logLine:@"✓ 结束（exit 0）" color:[UIColor systemGreenColor]];
+        } else {
+            [s logLine:[NSString stringWithFormat:@"✗ 结束（exit %d）", status]
+                 color:[UIColor systemRedColor]];
+        }
+        [s updateStatus];
+    }];
+}
+
+- (void)onClearConsole {
+    [self clearConsole];
+}
+
+- (void)onPullRefresh {
+    [self saveIfDirty];
+    [self reloadList];
+    [self.list.refreshControl endRefreshing];
+}
+
+- (void)onBecameActive {
+    if (self.building) return;
+    [self reloadList];
+}
+
 #pragma mark - 日志 / 状态
 
 - (void)clearConsole {
-    self.console.text = @"";
+    self.consoleHasOutput = NO;
+    NSDictionary *attrs = @{
+        NSFontAttributeName : self.console.font ?: [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular],
+        NSForegroundColorAttributeName : XCDim2()
+    };
+    self.console.attributedText = [[NSAttributedString alloc]
+        initWithString:@"还没有输出 · 点「▶ 构建」，或「命令」跑一条（比如 xcp doctor）\n"
+            attributes:attrs];
 }
 
 - (void)logLine:(NSString *)line color:(UIColor *)color {
     if (!line) return;
+    if (!self.consoleHasOutput) {
+        self.consoleHasOutput = YES;
+        self.console.text = @"";
+    }
     NSString *text = [line stringByAppendingString:@"\n"];
     NSDictionary *attrs = @{
         NSFontAttributeName : self.console.font ?: [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular],
@@ -1202,6 +1406,7 @@ typedef void (^XCDoneBlock)(int status);
     if (_consoleVisible == v) return;
     _consoleVisible = v;
     self.console.hidden = !v;
+    self.consoleHead.hidden = !v;
     [self.view setNeedsLayout];
 }
 
