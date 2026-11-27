@@ -70,7 +70,9 @@
   #nav .row.sel{background:var(--sel);color:#e8f1ff}
   #nav .row .ico{width:13px;text-align:center;color:var(--acc);flex:0 0 auto}
   #nav .row.dir .ico{color:#c9a227}
-  #nav .row .nm{overflow:hidden;text-overflow:ellipsis}
+  #nav .row .nm{overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
+  #nav .row.sel .ico{color:#cfe6ff}
+  #nav .sectdir{color:var(--dim);text-transform:none;letter-spacing:0;margin-left:4px}
   #nav .row.back{color:var(--dim)}
   #nav .issue .ico{color:var(--err)}
   #nav .issue.warn .ico{color:var(--warn)}
@@ -277,9 +279,22 @@ function ico(name){
 }
 function crumbOf(rel){
   const parts = (rel || "").split("/").filter(Boolean);
-  return parts.map((p,i)=> i===parts.length-1
-      ? '<span style="color:var(--fg)">'+p+'</span>'
-      : '<span>'+p+'</span><span style="opacity:.5">›</span>').join(" ");
+  if(!parts.length) return "";
+  return parts.map((p,i) =>
+      (i>0 ? '<span class="sep">›</span>' : '') +
+      (i===parts.length-1 ? '<span class="cur">'+p+'</span>' : '<span>'+p+'</span>')).join("");
+}
+function renderSect(){
+  const s = $("#navsect");
+  if(!s) return;
+  if(state.tab !== "files"){ s.textContent = "ISSUES"; return; }
+  s.innerHTML = 'PROJECT' + (state.cwd ? ' <span class="sectdir">/' + state.cwd + '</span>' : '');
+}
+function markSel(){
+  const all = [...document.querySelectorAll("#files .row")];
+  all.forEach(r => r.classList.toggle("sel", !!state.file && r.dataset.rel === state.file));
+  const cur = all.find(r => r.classList.contains("sel"));
+  if(cur && cur.scrollIntoView) cur.scrollIntoView({block:"nearest"});
 }
 
 /* ---------------- 导航栏 ---------------- */
@@ -288,7 +303,7 @@ function switchTab(tab){
   $$("#seg button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   $("#files").hidden = tab !== "files";
   $("#issues").hidden = tab !== "issues";
-  $("#navsect").textContent = tab === "files" ? "PROJECT" : "ISSUES";
+  renderSect();
   if(tab === "issues") renderIssues();
 }
 $$("#seg button").forEach(b => b.onclick = () => switchTab(b.dataset.tab));
@@ -298,28 +313,35 @@ async function loadList(dir){
     const j = await api("/api/list?dir=" + encodeURIComponent(dir || ""));
     state.cwd = j.path || "";
     const box = $("#files");
-    box.innerHTML = "";
+    box.textContent = "";
     if(state.cwd){
       const back = document.createElement("div");
       back.className = "row back";
+      back.title = "上一级";
       back.innerHTML = '<span class="ico">↑</span><span class="nm">..</span>';
       back.onclick = () => loadList(state.cwd.split("/").slice(0,-1).join("/"));
       box.appendChild(back);
     }
     if(!j.entries.length){
-      box.innerHTML += '<div class="empty">（空）</div>';
+      const em = document.createElement("div");
+      em.className = "empty";
+      em.textContent = "（空目录）";
+      box.appendChild(em);
     }
     for(const e of j.entries){
+      const rel = state.cwd ? state.cwd + "/" + e.name : e.name;
       const row = document.createElement("div");
       row.className = "row" + (e.dir ? " dir" : "");
+      row.dataset.rel = rel;
+      row.title = rel;
       row.innerHTML = ico(e.name + (e.dir ? "/" : "")) + '<span class="nm">' + e.name +
                       (e.dir ? "/" : "") + '</span>';
-      row.onclick = () => e.dir
-        ? loadList(state.cwd ? state.cwd + "/" + e.name : e.name)
-        : openFile(state.cwd ? state.cwd + "/" + e.name : e.name);
+      row.onclick = () => e.dir ? loadList(rel) : openFile(rel);
       box.appendChild(row);
     }
     $("#path").textContent = state.cwd ? "~/" + state.cwd : "~";
+    renderSect();
+    markSel();
   }catch(err){ toast("列目录失败: " + err.message); }
 }
 
@@ -347,9 +369,11 @@ async function openFile(rel){
       e.stopPropagation();
       state.file = ""; $("#code").value = ""; $("#hint").classList.remove("hide"); renderGutter(true);
       $("#tabfile").innerHTML = "<span>未打开</span>"; $("#crumb").innerHTML = "";
+      markSel();
     };
     $("#crumb").innerHTML = crumbOf(j.path);
     $("#path").textContent = "~/" + j.path;
+    markSel();
     caretPos();
     renderGutter(true);
     $("#code").focus();

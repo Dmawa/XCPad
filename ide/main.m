@@ -635,7 +635,20 @@ typedef void (^XCDoneBlock)(int status);
         for (NSString *d in sd) [self.rows addObject:[d stringByAppendingString:@"/"]];
         [self.rows addObjectsFromArray:sf];
     }
+    if (self.rows.count == 0) [self.rows addObject:@"（空目录）"];
     [self.list reloadData];
+    if (self.openFile && self.navTab == 0) {
+        NSUInteger idx = NSNotFound;
+        for (NSUInteger i = 0; i < self.rows.count; i++) {
+            NSString *nm = self.rows[i];
+            if ([nm isEqualToString:@".."] || [nm hasSuffix:@"/"] || [nm isEqualToString:@"（空目录）"]) continue;
+            if ([[self.listDir stringByAppendingPathComponent:nm] isEqualToString:self.openFile]) { idx = i; break; }
+        }
+        if (idx != NSNotFound) {
+            [self.list scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:(NSInteger)idx inSection:0]
+                             atScrollPosition:UITableViewScrollPositionNone animated:NO];
+        }
+    }
     NSString *rel = [self.listDir stringByReplacingOccurrencesOfString:XCRootDir withString:@"~/XCPad"];
     self.titleLbl.text = (self.navTab == 1) ? @"问题" : rel;
     [self updateStatus];
@@ -672,14 +685,24 @@ typedef void (^XCDoneBlock)(int status);
     cell.textLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     cell.textLabel.text = name;
     if ([name isEqualToString:@".."]) cell.textLabel.textColor = XCDim();
+    else if ([name isEqualToString:@"（空目录）"]) cell.textLabel.textColor = XCDim2();
     else if ([name hasSuffix:@"/"]) cell.textLabel.textColor = [UIColor colorWithRed:0.788 green:0.635 blue:0.153 alpha:1];
     else cell.textLabel.textColor = XCText();
+
+    // 当前文件一直高亮：原来点完就 deselect，列表里看不出正在编哪个
+    BOOL isOpen = NO;
+    if (self.openFile && ![name isEqualToString:@".."] && ![name isEqualToString:@"（空目录）"] && ![name hasSuffix:@"/"]) {
+        isOpen = [[self.listDir stringByAppendingPathComponent:name] isEqualToString:self.openFile];
+    }
+    cell.backgroundColor = isOpen ? XCSel() : XCNav();
+    if (isOpen) cell.textLabel.textColor = [UIColor colorWithWhite:0.95 alpha:1.0];
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSString *name = self.rows[(NSUInteger)indexPath.row];
+    if ([name isEqualToString:@"（空目录）"]) return;
 
     if (self.navTab == 1) {
         if ((NSUInteger)indexPath.row < self.problems.count) {
