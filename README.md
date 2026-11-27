@@ -100,6 +100,7 @@ Web IDE 是 Xcode Dark 风格（本机跑通截图，构建日志走 SSE 实时�
 | 硬断言 | `LC_BUILD_VERSION.platform == 2`（iOS）、链到 `UIKit.framework`、引用 `UIApplicationMain` —— 少一条直接红 |
 | 签名 | `codesign -f -s - --entitlements ide/entitlements-jb.plist`（ad-hoc） |
 | 打包 | `Payload/XCPad.app` → `XCPad.ipa`，`unzip -l` 断言里面有 `Payload/XCPad.app/XCPad` |
+| 自带 | `templates/`（新建项目用）和 `tools/`（`ipa.py` 打包用）一起塞进 `.app`，所以 **只装 IPA 也能新建 + 构建**，不用先跑 `install.sh` |
 
 拿包：**Actions → 最新一次 `Build XCPad` → Artifacts → `XCPad-ipa`**。
 装法见 A5；这个包是按 **C 形态（Filza 同款特权）** 签的，目标位置就是 `/var/jb/Applications`。
@@ -109,6 +110,30 @@ TrollStore 装它大概率起不来（实机报告 §4.4 已经踩过），那�
 # 包里的 .app 直接落到特权目录（解压后）
 cp -R Payload/XCPad.app /var/jb/Applications/
 uicache -p /var/jb/Applications/XCPad.app
+```
+
+## A3.3 装上去先看三眼（认包 / 认权限 / 认工具链）
+
+左边栏以前是「一片黑什么都不说」，现在每个状态都写字，照着看就行：
+
+| 左栏显示 | 意思 | 下一步 |
+|---|---|---|
+| `还没有项目` / `点右上「新建」建一个` | 目录能读，只是空的 | 点「新建」，或下拉刷新 |
+| `⚠ 这个目录读不出来` + 原因 | 拿不到 `/var/mobile/XCPad`，签名没给到越狱权限 | 按 A5 装到 `/var/jb/Applications`，或改用 Safari 那套 |
+| 有项目名 | 正常 | 点进去开文件 |
+
+右上角一串按钮：`新建 保存 ▶构建 安装 命令 日志 错误 路线`。
+
+- **命令**：弹个输入框，跟 SSH 里一样跑一条，输出进调试区（顺手做自检：`clang --version`、`ls /var/mobile/XCPad`）。
+- **日志**：调试区现在有标题条（`调试区 · 构建输出`）+「清空 / 收起」，空的时候写一行提示，不再是一块黑。
+- 状态栏右下角有版本号（`v0.4-ui2`），**装了新包先认这个**，对不上就是没装上。
+
+三条自检命令（哪条挂了一眼就知道挂在哪）：
+
+```sh
+clang --version                       # 工具链在不在
+ls /var/mobile/XCPad                  # App 能不能看到项目目录
+xcp doctor                            # 整套（clang/ld64/ldid/SDK/路线）一次过
 ```
 
 ## A3.5 两条路线 + SDK：界面里自己选（不写死）
