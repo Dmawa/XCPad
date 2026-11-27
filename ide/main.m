@@ -498,9 +498,9 @@ typedef void (^XCDoneBlock)(int status);
     if (@available(iOS 11.0, *)) self.list.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [self.view addSubview:self.list];
 
-    UIRefreshControl *rc = [[UIRefreshControl alloc] init];
-    [rc addTarget:self action:@selector(onPullRefresh) forControlEvents:UIControlEventValueChanged];
-    self.list.refreshControl = rc;
+    UIRefreshControl *refresh = [[UIRefreshControl alloc] init];
+    [refresh addTarget:self action:@selector(onPullRefresh) forControlEvents:UIControlEventValueChanged];
+    self.list.refreshControl = refresh;
 
     // 左右分栏竖线：没有它，空编辑区跟左边糊成一整片黑
     self.vline = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
@@ -679,9 +679,9 @@ typedef void (^XCDoneBlock)(int status);
     CGFloat consoleTop = bodyBottom - consoleH;
     self.consoleHead.frame = CGRectMake(sideW, consoleTop, W - sideW, consoleH > 0 ? 26 : 0);
     self.consoleTitle.frame = CGRectMake(10, 0, 220, 26);
-    UIButton *bc = [self.consoleHead viewWithTag:9301];
+    UIButton *bc = (UIButton *)[self.consoleHead viewWithTag:9301];
     bc.frame = CGRectMake(W - sideW - 96, 0, 44, 26);
-    UIButton *bh = [self.consoleHead viewWithTag:9302];
+    UIButton *bh = (UIButton *)[self.consoleHead viewWithTag:9302];
     bh.frame = CGRectMake(W - sideW - 48, 0, 44, 26);
     self.console.frame = CGRectMake(sideW, consoleTop + 26, W - sideW, MAX(0, consoleH - 26));
 
