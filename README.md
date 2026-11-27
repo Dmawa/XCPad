@@ -79,11 +79,32 @@ xcp doctor
 | **B. 桌面 App（TrollStore）** | `sh ide/build-ide.sh --trollstore` | ❌ 只编辑 | 想在桌面点开、Files 里管工程 |
 | **C. 桌面 App（特权安装）** | `sh ide/build-ide.sh` | ⚠️ 起得来才有 | 敢试特权签名的（有回退提示） |
 
-Web IDE 实测长这样（本机跑通截图，构建日志区用 SSE 实时推）：
+Web IDE 是 Xcode Dark 风格（本机跑通截图，构建日志走 SSE 实时推）：文件树 / 问题两段式导航、标签条 + 面包屑、独立行号槽、底部调试区、状态栏里直接切「路线 / SDK」。
 
-![文件树](.preview/01-tree.png)
-![编辑](.preview/02-file.png)
-![构建](.preview/03-build.png)
+![Xcode 风格：导航 + 编辑器 + 状态栏](.preview/10-xcode-editor.png)
+![行号槽与滚动同步](.preview/11-xcode-gutter.png)
+![构建与日志](.preview/03-build.png)
+
+## A3.2 桌面 App 的 IPA 已经由 CI 编好了（不用你有 Mac）
+
+这台 Windows 上编不了 Mach-O，所以 `.github/workflows/build-ipa.yml` 把 `ide/main.m` 丢给 GitHub 的 macOS runner 编：
+
+| 步骤 | 做了什么 |
+|---|---|
+| 编译 | `clang -target arm64-apple-ios16.0 -isysroot <iPhoneOS.sdk> -fobjc-arc -fblocks -O2` |
+| 硬断言 | `LC_BUILD_VERSION.platform == 2`（iOS）、链到 `UIKit.framework`、引用 `UIApplicationMain` —— 少一条直接红 |
+| 签名 | `codesign -f -s - --entitlements ide/entitlements-jb.plist`（ad-hoc） |
+| 打包 | `Payload/XCPad.app` → `XCPad.ipa`，`unzip -l` 断言里面有 `Payload/XCPad.app/XCPad` |
+
+拿包：**Actions → 最新一次 `Build XCPad` → Artifacts → `XCPad-ipa`**。
+装法见 A5；这个包是按 **C 形态（Filza 同款特权）** 签的，目标位置就是 `/var/jb/Applications`。
+TrollStore 装它大概率起不来（实机报告 §4.4 已经踩过），那种情况直接走 Safari 那套，功能一样全。
+
+```sh
+# 包里的 .app 直接落到特权目录（解压后）
+cp -R Payload/XCPad.app /var/jb/Applications/
+uicache -p /var/jb/Applications/XCPad.app
+```
 
 ## A3.5 两条路线 + SDK：界面里自己选（不写死）
 
@@ -174,12 +195,13 @@ xcpad/
 ├── install.sh                越狱路线一键装
 ├── install/01..04           工具链 / SDK / Theos / 运行时
 ├── ide/                     单文件 ObjC IDE + 两套 entitlements + build-ide.sh
+├── .github/workflows/       macOS runner 编 IDE → 断言 → IPA（拿包就来这儿）
 ├── tools/
 │   ├── xcp                  命令行（build/run/install/doctor…）
 │   ├── xcp-serve            xcpd 启停
 │   ├── xcpd.py              HTTP+SSE 守护进程（编译/签名/安装）
 │   ├── ipa.py               纯 python 打包 IPA
-│   └── web/index.html       单页 IDE
+│   └── web/index.html       单页 IDE（Xcode Dark 风格）
 ├── templates/{app,tweak}    工程模板（含 xc_build.sh）
 ├── jailed/README.md         非越狱 TheosLab 复刻
 └── docs/{越狱实测-技术要点,排错}.md
