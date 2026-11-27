@@ -14,9 +14,13 @@ mkdir -p /var/jb/usr/bin
 mkdir -p /var/mobile/XCPad
 
 echo "== 模板"
-rm -rf /var/jb/opt/xcpad/templates/app /var/jb/opt/xcpad/templates/tweak
-cp -R "$KIT/templates/app"   /var/jb/opt/xcpad/templates/app
-cp -R "$KIT/templates/tweak" /var/jb/opt/xcpad/templates/tweak
+rm -rf /var/jb/opt/xcpad/templates/app /var/jb/opt/xcpad/templates/tweak \
+       /var/jb/opt/xcpad/templates/plugin
+cp -R "$KIT/templates/app"    /var/jb/opt/xcpad/templates/app
+cp -R "$KIT/templates/tweak"  /var/jb/opt/xcpad/templates/tweak
+if [ -d "$KIT/templates/plugin" ]; then
+    cp -R "$KIT/templates/plugin" /var/jb/opt/xcpad/templates/plugin
+fi
 chmod -R 0755 /var/jb/opt/xcpad/templates
 
 echo "== 工具"

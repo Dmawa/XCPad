@@ -21,7 +21,7 @@ xcpd —— XCPad 构建守护进程（越狱形态 C）
     GET  /api/list?dir=<rel>     列目录
     GET  /api/read?file=<rel>    读文件
     POST /api/write              {file, content}
-    POST /api/new                {name, kind: app|tweak}
+    POST /api/new                {name, kind: app|plugin|tweak}
     POST /api/build              {dir, install?, route: a|b|auto} -> {id}
     GET  /api/log?id=<id>        SSE: line / done 事件
     POST /api/install            {dir}
