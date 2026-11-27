@@ -31,6 +31,7 @@ static NSString *const XCRootDir  = @"/var/mobile/XCPad";        // 所有项目
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
 static NSString *const XCJB       = @"/var/jb";                  // rootless 根
+static NSString *const XCVer      = @"v0.4-ui2";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -93,6 +94,24 @@ static NSString *XCListWhy(NSString *dir) {
     NSString *why = nil;
     XCListErr(dir, &why);
     return why;
+}
+
+// App 包里自带的资源优先（IPA 直接装也能跑），其次才是 install.sh 装到 /var/jb 的那份
+static NSString *XCAppResource(NSString *sub) {
+    NSString *p = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:sub];
+    return XCIsDir(p) ? p : nil;
+}
+
+static NSString *XCResolvedTplDir(void) {
+    NSString *a = XCAppResource(@"templates");
+    if (a) return a;
+    return XCIsDir(XCTplDir) ? XCTplDir : nil;
+}
+
+static NSString *XCResolvedToolsDir(void) {
+    NSString *a = XCAppResource(@"tools");
+    if (a) return a;
+    return XCIsDir(@"/var/jb/opt/xcpad/tools") ? @"/var/jb/opt/xcpad/tools" : nil;
 }
 
 static NSString *XCReadText(NSString *p) {
@@ -737,8 +756,8 @@ typedef void (^XCDoneBlock)(int status);
             [self.rows addObject:[NSString stringWithFormat:@"   %@", why]];
         } else if ([self.listDir isEqualToString:XCRootDir]) {
             [self.rows addObject:@"还没有项目"];
-            [self.rows addObject:@"点右上「新建」"];
-            [self.rows addObject:@"或用「命令」跑 xcp new"];
+            [self.rows addObject:@"点右上「新建」建一个"];
+            [self.rows addObject:@"下拉可刷新列表"];
         } else {
             [self.rows addObject:@"（空目录）"];
         }
@@ -766,7 +785,7 @@ typedef void (^XCDoneBlock)(int status);
     if (!s.length) return YES;
     if ([s hasSuffix:@"/"] && s.length > 1) return NO;
     return [s hasPrefix:@"⚠"] || [s hasPrefix:@" "] || [s hasPrefix:@"（"] ||
-           [s hasPrefix:@"还没有项目"] || [s hasPrefix:@"点右上"] || [s hasPrefix:@"或用"];
+           [s hasPrefix:@"还没有项目"] || [s hasPrefix:@"点右上"] || [s hasPrefix:@"下拉"];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -1044,12 +1063,13 @@ typedef void (^XCDoneBlock)(int status);
 }
 
 - (BOOL)createProject:(NSString *)name kind:(NSString *)kind error:(NSError **)error {
-    NSString *tpl = [XCTplDir stringByAppendingPathComponent:kind];
+    NSString *tplRoot = XCResolvedTplDir();
+    NSString *tpl = tplRoot ? [tplRoot stringByAppendingPathComponent:kind] : nil;
     if (!XCIsDir(tpl)) {
         if (error) *error = [NSError errorWithDomain:@"xcpad"
                                                 code:1
                                             userInfo:@{NSLocalizedDescriptionKey :
-                                                           @"缺少模板目录，请先跑 install-ide.sh"}];
+                                                           @"模板缺失：App 包里没有 templates/，/var/jb/opt/xcpad/templates 也没有"}];
         return NO;
     }
     NSString *dst = [XCRootDir stringByAppendingPathComponent:name];
@@ -1107,7 +1127,9 @@ typedef void (^XCDoneBlock)(int status);
         @"export THEOS_PACKAGE_SCHEME=rootless\n"
         @"export ARCH=%@\n"
         @"export XCP_ROUTE=%@\n"
-        @"export XCPAD=1\n", XCTheosDir, self.buildArch ?: @"arm64", self.routeChoice ?: @"auto"];
+        @"export XCPAD_TOOLS=%@\n"
+        @"export XCPAD=1\n", XCTheosDir, self.buildArch ?: @"arm64", self.routeChoice ?: @"auto",
+        XCResolvedToolsDir() ?: @"/var/jb/opt/xcpad/tools"];
 }
 
 - (void)buildThenInstall:(BOOL)installAfter {
@@ -1308,7 +1330,7 @@ typedef void (^XCDoneBlock)(int status);
                          message:@"和 SSH 里敲的一样，输出进调试区"
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"xcp doctor";
+        tf.placeholder = @"clang --version";
         tf.autocorrectionType = UITextAutocorrectionTypeNo;
         tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
         tf.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
@@ -1378,9 +1400,10 @@ typedef void (^XCDoneBlock)(int status);
         NSFontAttributeName : self.console.font ?: [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular],
         NSForegroundColorAttributeName : XCDim2()
     };
-    self.console.attributedText = [[NSAttributedString alloc]
-        initWithString:@"还没有输出 · 点「▶ 构建」，或「命令」跑一条（比如 xcp doctor）\n"
-            attributes:attrs];
+    NSString *hint = [NSString stringWithFormat:
+        @"%@ · 还没有输出 · 点「▶ 构建」，或「命令」跑一条（比如 clang --version）\n", XCVer];
+    self.console.attributedText = [[NSAttributedString alloc] initWithString:hint
+                                                                attributes:attrs];
 }
 
 - (void)logLine:(NSString *)line color:(UIColor *)color {
@@ -1495,7 +1518,8 @@ typedef void (^XCDoneBlock)(int status);
                         self.dirty ? @"● 未保存" : @"已保存"];
     NSString *rt = [self.routeChoice isEqualToString:@"b"] ? @"路线 B"
                  : ([self.routeChoice isEqualToString:@"a"] ? @"路线 A" : @"路线 自动");
-    self.statusRight.text = [NSString stringWithFormat:@"%@   %@", rt, self.sdkLabel ?: @"SDK 自动"];
+    self.statusRight.text = [NSString stringWithFormat:@"%@   %@   %@",
+                             rt, self.sdkLabel ?: @"SDK 自动", XCVer];
 }
 
 - (void)flash:(NSString *)msg {

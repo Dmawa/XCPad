@@ -63,6 +63,25 @@ mkdir -p build/XCPad.app
 
 cp Info.plist build/XCPad.app/Info.plist
 printf 'APPL????' > build/XCPad.app/PkgInfo
+
+# 模板 + 工具打进 App 包：不装 /var/jb/opt/xcpad 也能「新建」和「构建」
+KIT="$(cd .. && pwd)"
+if [ -d "$KIT/templates" ]; then
+  rm -rf build/XCPad.app/templates
+  cp -R "$KIT/templates" build/XCPad.app/templates
+fi
+if [ -d "$KIT/tools" ]; then
+  rm -rf build/XCPad.app/tools
+  mkdir -p build/XCPad.app/tools
+  for f in ipa.py xcpd.py xcp xcp-serve xc-smoke.sh xc-apptest.sh; do
+    [ -f "$KIT/tools/$f" ] && cp "$KIT/tools/$f" build/XCPad.app/tools/
+  done
+  [ -d "$KIT/tools/web" ] && cp -R "$KIT/tools/web" build/XCPad.app/tools/web
+fi
+chmod -R 0755 build/XCPad.app/templates build/XCPad.app/tools 2>/dev/null || true
+[ -f build/XCPad.app/templates/app/xc_build.sh ] && echo "== 模板已打包 ✓" \
+  || echo "== !! 模板没打进去，IPA 形态「新建」会失败"
+
 chmod 755 build/XCPad.app/XCPad
 chmod 644 build/XCPad.app/Info.plist build/XCPad.app/PkgInfo
 
@@ -82,11 +101,18 @@ echo "== 产物: $PWD/build/XCPad.app"
 
 # --- 形态 B：出 IPA --------------------------------------------------------
 if [ "$MODE" = "trollstore" ]; then
-  TOOLS=/var/jb/opt/xcpad/tools
-  if [ -f "$TOOLS/ipa.py" ] && command -v python3 >/dev/null 2>&1; then
-    python3 "$TOOLS/ipa.py" build "build/XCPad.ipa"
+  PYI=""
+  for cand in "$KIT/tools/ipa.py" /var/jb/opt/xcpad/tools/ipa.py; do
+    [ -f "$cand" ] && { PYI="$cand"; break; }
+  done
+  if [ -n "$PYI" ] && command -v python3 >/dev/null 2>&1; then
+    # ipa.py 自己补 Payload/ 前缀并写执行位，路径别手拼
+    python3 "$PYI" build/XCPad.app build/XCPad.ipa com.fujiang.xcpad
   else
-    ( cd build && zip -qry XCPad.ipa Payload ) || true
+    rm -rf build/Payload build/XCPad.ipa
+    mkdir -p build/Payload
+    cp -R build/XCPad.app build/Payload/
+    ( cd build && zip -qry XCPad.ipa Payload )
   fi
   echo
   echo "✓ IPA: $PWD/build/XCPad.ipa"

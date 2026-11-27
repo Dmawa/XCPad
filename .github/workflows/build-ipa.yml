@@ -68,6 +68,22 @@ jobs:
           nm -u "$BIN" | grep -q UIApplicationMain || { echo "✗ 没引用 UIApplicationMain"; exit 1; }
           echo "✓ arm64 / iOS $MINOS / UIKit / UIApplicationMain 全齐"
 
+      - name: 把模板和工具塞进 App 包（这样 IPA 直接装也能新建 / 构建）
+        run: |
+          set -euxo pipefail
+          APP=build/XCPad.app
+          rm -rf "$APP/templates" "$APP/tools"
+          cp -R templates "$APP/templates"
+          mkdir -p "$APP/tools"
+          cp tools/ipa.py tools/xcpd.py tools/xcp tools/xcp-serve \
+             tools/xc-smoke.sh tools/xc-apptest.sh "$APP/tools/"
+          cp -R tools/web "$APP/tools/web"
+          chmod -R 0755 "$APP/templates" "$APP/tools"
+          test -f "$APP/templates/app/xc_build.sh" || { echo "✗ app 模板没进包"; exit 1; }
+          test -f "$APP/templates/tweak/Makefile"   || { echo "✗ tweak 模板没进包"; exit 1; }
+          test -f "$APP/tools/ipa.py"               || { echo "✗ ipa.py 没进包"; exit 1; }
+          du -sh "$APP/templates" "$APP/tools"
+
       - name: 组装 .app + 签名
         run: |
           set -euxo pipefail
@@ -97,6 +113,10 @@ jobs:
           fi
           unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/Info.plist' || { echo "✗ 缺 Info.plist"; exit 1; }
           unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/PkgInfo' || { echo "✗ 缺 PkgInfo"; exit 1; }
+          unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/templates/app/xc_build.sh' \
+            || { echo "✗ ipa 里没有模板，装上去新建项目会失败"; exit 1; }
+          unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/tools/ipa.py' \
+            || { echo "✗ ipa 里没有 ipa.py，构建打不了包"; exit 1; }
           echo "✓ 包结构 OK（无 dSYM）"
           echo "SHA256: $(shasum -a 256 XCPad.ipa | awk '{print $1}')"
           ls -lh XCPad.ipa
