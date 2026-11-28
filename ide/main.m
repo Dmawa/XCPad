@@ -51,7 +51,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.24-welcome2";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.25-welcome3";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -4159,7 +4159,8 @@ static void XCAddRecent(NSString *dir) {
     self.openFile = path;
     self.projectRoot = [self projectRootFor:path];
     XCAddRecent(self.projectRoot);
-    [self dismissWelcome];
+    // 这里不要收欢迎窗：启动时 restoreUIState 会重新 openFile 上次的文件，
+    // 一收就把刚开始的欢迎窗吞掉了。只有用户从欢迎窗里选东西才收。
     self.editor.text = txt;
     self.editor.contentOffset = CGPointMake(0, 0);
     self.dirty = NO;
