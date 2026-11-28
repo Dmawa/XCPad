@@ -17,6 +17,20 @@
 
 static NSString *gXCDaemonSdk = nil;    // 选中的 SDK（走 xcpd 编译时带过去）
 
+// iOS 26 SDK 把 CGAffineTransform* 做成 extern 符号，这里按字段自己构造，不引 extern
+static CGAffineTransform XCIdentityT(void) {
+    CGAffineTransform t = {1, 0, 0, 1, 0, 0};
+    return t;
+}
+static CGAffineTransform XCTransT(CGFloat tx, CGFloat ty) {
+    CGAffineTransform t = {1, 0, 0, 1, tx, ty};
+    return t;
+}
+static CGAffineTransform XCScaleT(CGFloat s) {
+    CGAffineTransform t = {s, 0, 0, s, 0, 0};
+    return t;
+}
+
 #import <Foundation/Foundation.h>
 #import <spawn.h>
 #import <sys/wait.h>
@@ -1358,10 +1372,10 @@ typedef void (^XCSheetDone)(NSString *text);
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.panel.alpha = 0.0;
-    self.panel.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    self.panel.transform = XCScaleT(0.94);
     [UIView animateWithDuration:0.16 animations:^{
         self.panel.alpha = 1.0;
-        self.panel.transform = CGAffineTransformIdentity;
+        self.panel.transform = XCIdentityT();
     }];
 }
 
@@ -1398,7 +1412,7 @@ typedef void (^XCSheetDone)(NSString *text);
     [self.view endEditing:YES];
     [UIView animateWithDuration:0.13 animations:^{
         self.panel.alpha = 0.0;
-        self.panel.transform = CGAffineTransformMakeScale(0.97, 0.97);
+        self.panel.transform = XCScaleT(0.97);
         UIView *dim = [self.view viewWithTag:9001];
         dim.alpha = 0.0;
     } completion:^(BOOL f) {
@@ -3620,17 +3634,17 @@ static BOOL XCNameOK(NSString *s) {
     CGFloat dx = (self.listMotion > 0) ? 18.0 : ((self.listMotion < 0) ? -18.0 : 0.0);
     self.listMotion = 0;
     if (dx == 0.0) {
-        self.list.transform = CGAffineTransformIdentity;
+        self.list.transform = XCIdentityT();
         self.list.alpha = 1.0;
         return;
     }
-    self.list.transform = CGAffineTransformMakeTranslation(dx, 0);
+    self.list.transform = XCTransT(dx, 0);
     self.list.alpha = 0.15;
     [UIView animateWithDuration:0.19
                           delay:0
                         options:UIViewAnimationOptionCurveEaseOut
                      animations:^{
-        self.list.transform = CGAffineTransformIdentity;
+        self.list.transform = XCIdentityT();
         self.list.alpha = 1.0;
     } completion:nil];
 }
