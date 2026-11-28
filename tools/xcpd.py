@@ -59,7 +59,51 @@ ROUTE_DEFAULT = os.environ.get("XCPAD_ROUTE", "auto")
 SDK_CHOICE = os.environ.get("XCPAD_SDK", "")   # 空 = 自动（设备自带优先）
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
-PATH_ENV = "/var/jb/usr/bin:/var/jb/basebin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# 世界 J（越狱侧）：roothide 的 python3 是 vroot 程序，它眼里的 "/" 就是 jbroot，
+# 所以工具在 /usr/bin、/bin、/basebin；/rootfs/... 才是真实系统根。
+# 下面这些目录按顺序试，哪个能执行就用哪个。
+TOOL_DIRS = ["/usr/bin", "/bin", "/usr/local/bin", "/basebin",
+             "/usr/sbin", "/sbin",
+             "/var/jb/usr/bin", "/var/jb/bin",
+             "/rootfs/usr/bin", "/rootfs/bin"]
+PATH_ENV = ":".join(TOOL_DIRS)
+
+
+def find_tool(name):
+    """在世界 J 里找工具：先按 vroot 语义找，再退回 PATH。"""
+    for d in TOOL_DIRS:
+        p = os.path.join(d, name)
+        if os.access(p, os.X_OK):
+            return p
+    return shutil.which(name) or ""
+
+
+def sh_path():
+    """设备上没有 /bin/sh；越狱侧的 sh 是 dash/bash 提供的。"""
+    for n in ("dash", "bash", "sh", "zsh"):
+        p = find_tool(n)
+        if p:
+            return p
+    return "/bin/sh"
+
+
+def jb_candidates():
+    """roothide 的 jbroot 是 /var/containers/Bundle/Application/.jbroot-xxxx 这种随机名目录。"""
+    out = []
+    for base in ("/var/containers/Bundle/Application",
+                 "/private/var/containers/Bundle/Application",
+                 "/rootfs/var/containers/Bundle/Application"):
+        try:
+            kids = os.listdir(base)
+        except OSError:
+            continue
+        for k in kids:
+            if not k.startswith("."):
+                continue
+            full = os.path.join(base, k)
+            if os.path.isdir(os.path.join(full, "basebin")):
+                out.append(full)
+    return out
 
 
 def log(msg):
@@ -174,7 +218,7 @@ def env_for_build():
 # ---------------------------------------------------------------------------
 # 两条路线（前端可切，不写死）
 def route_a_why():
-    if not shutil.which("clang"):
+    if not find_tool("clang"):
         return "缺 clang（跑 install/01-toolchain.sh）"
     if not find_sdk():
         return "缺 iPhoneOS SDK（跑 install/02-sdk.sh）"
@@ -294,7 +338,7 @@ def run_build(job, project, then_install, route="auto", sdk=""):
         else:
             module = os.path.join(project, "xc_build.sh")
             if os.path.isfile(module):
-                cmd = ["/bin/sh", "./xc_build.sh"]
+                cmd = [sh_path(), "./xc_build.sh"]
             elif os.path.isfile(os.path.join(project, "Makefile")):
                 cmd = ["make", "package", "FINALPACKAGE=1"]
             else:
@@ -368,8 +412,9 @@ def do_install(job, project, arts=None):
         p = subprocess.run(["dpkg", "-i", target], capture_output=True, text=True,
                            env=env_for_build())
         job.add((p.stdout or "") + (p.stderr or ""))
-        subprocess.Popen(["/bin/sh", "-c",
-                          "/var/jb/usr/bin/sbreload >/dev/null 2>&1 || killall -9 SpringBoard"])
+        subprocess.Popen([sh_path(), "-c",
+                          (find_tool("sbreload") or "/usr/bin/sbreload") +
+                          " >/dev/null 2>&1 || killall -9 SpringBoard"])
         job.add("✓ 已装 deb，桌面正在重载")
         return
 
@@ -414,11 +459,11 @@ def do_install(job, project, arts=None):
                 pass
     ent = os.path.join(project, "entitlements.plist")
     exe = os.path.join(dest, name[:-4])
-    ldid = shutil.which("ldid") or "/var/jb/usr/bin/ldid"
+    ldid = find_tool("ldid") or "ldid"
     if os.path.exists(exe):
         subprocess.run([ldid, "-S" + ent, exe] if os.path.exists(ent) else [ldid, "-S", exe],
                        capture_output=True)
-    uicache = "/var/jb/usr/bin/uicache"
+    uicache = find_tool("uicache") or "/var/jb/usr/bin/uicache"
     if os.path.exists(uicache):
         subprocess.run([uicache, "-p", dest], capture_output=True)
     job.add("✓ 已安装 " + dest + "（回桌面看图标）")
@@ -473,9 +518,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, f.read(), "text/html; charset=utf-8")
 
             if p == "/api/status":
-                clang = shutil.which("clang") or ""
-                ldid = shutil.which("ldid") or ""
-                py = shutil.which("python3") or shutil.which("python") or ""
+                clang = find_tool("clang")
+                ldid = find_tool("ldid")
+                py = find_tool("python3") or find_tool("python")
                 return self._json({
                     "ok": True,
                     "root": ROOT,
@@ -496,7 +541,7 @@ class Handler(BaseHTTPRequestHandler):
                 # "工具没装" 还是 "守护进程自己也没权限/没 PATH"
                 import platform
                 def which(x):
-                    return shutil.which(x) or ""
+                    return find_tool(x)
                 sdk_hit = [s for s in ("/usr/share/SDKs/iPhoneOS.sdk",
                                        os.path.join(JB, "opt/theos/sdks/iPhoneOS16.5.sdk"),
                                        os.path.join(JB, "opt/theos/sdks/iPhoneOS16.4.sdk"))
@@ -508,6 +553,9 @@ class Handler(BaseHTTPRequestHandler):
                     "uname": platform.machine() + " / Darwin " + platform.release(),
                     "cwd": os.getcwd(),
                     "jb": JB,
+                    "jb_scan": jb_candidates(),
+                    "sh": sh_path(),
+                    "root_real": os.path.realpath(ROOT),
                     "jb_real": os.path.realpath(JB),
                     "jb_readable": os.access(JB, os.R_OK),
                     "path": os.environ.get("PATH", ""),

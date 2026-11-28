@@ -33,7 +33,7 @@ static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
 static NSString *const XCJB       = @"/var/jb";                  // rootless 根
-static NSString *const XCVer      = @"v0.14-diag";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.15-jbroot";                // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -98,6 +98,121 @@ static NSString *XCListWhy(NSString *dir) {
     return why;
 }
 
+// ---------------------------------------------------------------------------
+// 越狱根探测
+//   rootless：/var/jb 是真目录
+//   roothide：/var/jb 只是"虚拟路径"，真实根叫 jbroot，名字随机，
+//             在 /var/containers/Bundle/Application/.jbroot-xxxx
+//             官方做法是 find_jbroot() + jbroot()；App 里没链接那个库，就直接扫目录。
+//   顺序：JBROOT 环境变量 → /var/jb → 扫容器目录里带 basebin 的隐藏目录
+// ---------------------------------------------------------------------------
+static NSString *gJBPhys  = nil;   // 真实路径：自己读写 / exec 都用它
+static BOOL      gJBTried = NO;
+static NSString *gJBWhy   = nil;   // 探测过程，排错用
+
+static BOOL XCJBValid(NSString *root) {
+    if (!root.length) return NO;
+    if (XCIsDir([root stringByAppendingPathComponent:@"basebin"])) return YES;
+    return XCIsDir([root stringByAppendingPathComponent:@"usr/bin"]);
+}
+
+static NSString *XCJB(void) {
+    if (gJBTried) return gJBPhys;
+    gJBTried = YES;
+    NSMutableArray *tried = [NSMutableArray array];
+
+    const char *env = getenv("JBROOT");
+    if (env && *env) {
+        NSString *e = [NSString stringWithUTF8String:env];
+        if (XCJBValid(e)) { gJBPhys = e; gJBWhy = e; return gJBPhys; }
+        [tried addObject:[NSString stringWithFormat:@"JBROOT=%@ 无效", e]];
+    }
+    for (NSString *c in @[@"/var/jb", @"/private/var/jb"]) {
+        if (XCJBValid(c)) { gJBPhys = c; gJBWhy = c; return gJBPhys; }
+        [tried addObject:[NSString stringWithFormat:@"%@ 没有", c]];
+    }
+    for (NSString *base in @[@"/var/containers/Bundle/Application",
+                             @"/private/var/containers/Bundle/Application"]) {
+        NSArray *kids = XCList(base);
+        if (!kids.count) { [tried addObject:[NSString stringWithFormat:@"%@ 读不出", base]]; continue; }
+        for (NSString *k in kids) {
+            if (![k hasPrefix:@"."]) continue;      // jbroot 一定是隐藏目录
+            NSString *full = [base stringByAppendingPathComponent:k];
+            if (XCIsDir([full stringByAppendingPathComponent:@"basebin"])) {
+                gJBPhys = full;
+                gJBWhy  = full;
+                return gJBPhys;
+            }
+        }
+        [tried addObject:[NSString stringWithFormat:@"%@ 下没有 .jbroot-*", base]];
+    }
+    gJBWhy = tried.count ? [tried componentsJoinedByString:@"；"] : @"没找到越狱根";
+    return nil;
+}
+
+// 自己读写：/var/jb/xxx → 真实路径；/rootfs/xxx 就是真实根
+static NSString *XCJBP(NSString *p) {
+    if (!p.length) return p;
+    NSString *root = XCJB();
+    if (!root) return p;
+    if ([p hasPrefix:@"/rootfs/"]) return [p substringFromIndex:7];
+    if ([p hasPrefix:@"/var/jb/"]) return [root stringByAppendingPathComponent:[p substringFromIndex:8]];
+    if ([p isEqualToString:@"/var/jb"]) return root;
+    return p;
+}
+
+// 交给越狱侧工具（clang/make/ldid）的路径：它们在 vroot 里跑，只认 jbroot 路径
+static NSString *XCJBToolPath(NSString *real) {
+    if (!real.length) return real;
+    NSString *root = XCJB();
+    if (root && [real hasPrefix:root]) {
+        NSString *rest = [real substringFromIndex:root.length];
+        return rest.length ? rest : @"/";
+    }
+    if ([real hasPrefix:@"/rootfs/"]) return real;
+    if ([real hasPrefix:@"/"]) return [@"/rootfs" stringByAppendingString:real];
+    return real;
+}
+
+static NSString *XCJBTool(NSString *name) {
+    NSString *root = XCJB();
+    if (!root) return nil;
+    for (NSString *d in @[@"usr/bin", @"bin", @"usr/local/bin", @"usr/libexec", @"basebin"]) {
+        NSString *p = [[root stringByAppendingPathComponent:d] stringByAppendingPathComponent:name];
+        if (access(p.fileSystemRepresentation, X_OK) == 0) return p;
+    }
+    return nil;
+}
+
+// 真起一次进程：证明沙盒到底允不允许 exec（比看路径靠谱）
+static NSString *XCSpawnTest(NSString *bin, NSArray<NSString *> *args) {
+    if (!bin.length) return @"✗ 没东西可试";
+    const char *path = bin.fileSystemRepresentation;
+    int n = (int)args.count;
+    char **argv = (char **)calloc((size_t)n + 2, sizeof(char *));
+    if (!argv) return @"✗ 内存不够";
+    argv[0] = strdup(path);
+    for (int i = 0; i < n; i++) argv[i + 1] = strdup(args[i].UTF8String);
+    argv[n + 1] = NULL;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, path, &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    for (int i = 0; i <= n; i++) free(argv[i]);
+    free(argv);
+    if (rc != 0) {
+        return [NSString stringWithFormat:@"✗ posix_spawn errno=%d（%@）",
+                rc, [NSString stringWithUTF8String:strerror(rc)] ?: @"?"];
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    if (WIFEXITED(st) && WEXITSTATUS(st) == 0) return @"✓ 能起进程";
+    return [NSString stringWithFormat:@"✗ 起了但退出码 %d", WIFEXITED(st) ? WEXITSTATUS(st) : -1];
+}
+
 // App 包里自带的资源优先（IPA 直接装也能跑），其次才是 install.sh 装到 /var/jb 的那份
 static NSString *XCAppResource(NSString *sub) {
     NSString *p = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:sub];
@@ -107,13 +222,15 @@ static NSString *XCAppResource(NSString *sub) {
 static NSString *XCResolvedTplDir(void) {
     NSString *a = XCAppResource(@"templates");
     if (a) return a;
-    return XCIsDir(XCTplDir) ? XCTplDir : nil;
+    NSString *t = XCJBP(XCTplDir);
+    return XCIsDir(t) ? t : nil;
 }
 
 static NSString *XCResolvedToolsDir(void) {
     NSString *a = XCAppResource(@"tools");
     if (a) return a;
-    return XCIsDir(@"/var/jb/opt/xcpad/tools") ? @"/var/jb/opt/xcpad/tools" : nil;
+    NSString *t = XCJBP(@"/var/jb/opt/xcpad/tools");
+    return XCIsDir(t) ? t : nil;
 }
 
 // 项目根：/var/mobile/XCPad 能写就用它（越狱 App 才有权限）；
@@ -193,7 +310,8 @@ static NSString *XCBuiltinBuildSH(void) {
            "for c in \"$SDK\" /usr/share/SDKs/iPhoneOS.sdk /var/jb/opt/theos/sdks/iPhoneOS$MIN.sdk; do [ -d \"$c\" ] && SDK=$c && break; done\n"
            "[ -n \"$SDK\" ] && [ -d \"$SDK\" ] || SDK=$(ls -d /var/jb/opt/theos/sdks/iPhoneOS*.sdk 2>/dev/null | head -1)\n"
            "[ -n \"$SDK\" ] && [ -d \"$SDK\" ] || { echo '错误: 找不到 iPhoneOS.sdk'; exit 1; }\n"
-           "CLANG=${CLANG:-/var/jb/usr/bin/clang}\nLDID=${LDID:-/var/jb/usr/bin/ldid}\n"
+           "CLANG=${CLANG:-$(command -v clang || echo /var/jb/usr/bin/clang)}\n"
+      "LDID=${LDID:-$(command -v ldid || echo /var/jb/usr/bin/ldid)}\n"
            "[ -x \"$CLANG\" ] || CLANG=clang\n[ -x \"$LDID\" ] || LDID=ldid\n"
            "echo \"== SDK  : $SDK\"\n"
            "echo \"== 编译 $NAME ($ARCH / iOS $MIN)\"\n"
@@ -265,7 +383,8 @@ static NSString *XCBuiltinPluginBuildSH(void) {
            "for c in \"$SDK\" /usr/share/SDKs/iPhoneOS.sdk /var/jb/opt/theos/sdks/iPhoneOS$MIN.sdk; do [ -n \"$c\" ] && [ -d \"$c\" ] && SDK=$c && break; done\n"
            "[ -n \"$SDK\" ] && [ -d \"$SDK\" ] || SDK=$(ls -d /var/jb/opt/theos/sdks/iPhoneOS*.sdk 2>/dev/null | head -1)\n"
            "[ -n \"$SDK\" ] && [ -d \"$SDK\" ] || { echo '错误: 找不到 iPhoneOS.sdk'; exit 1; }\n"
-           "CLANG=${CLANG:-/var/jb/usr/bin/clang}\nLDID=${LDID:-/var/jb/usr/bin/ldid}\n"
+           "CLANG=${CLANG:-$(command -v clang || echo /var/jb/usr/bin/clang)}\n"
+      "LDID=${LDID:-$(command -v ldid || echo /var/jb/usr/bin/ldid)}\n"
            "[ -x \"$CLANG\" ] || CLANG=clang\n[ -x \"$LDID\" ] || LDID=ldid\n"
            "echo \"== SDK  : $SDK\"\n"
            "echo \"== 插件 $NAME ($ARCH / iOS $MIN)\"\n"
@@ -348,6 +467,7 @@ static void XCInitRoots(void) {
 }
 
 static NSString *XCReadText(NSString *p) {
+    p = XCJBP(p);
     NSData *d = [NSData dataWithContentsOfFile:p];
     if (!d) return nil;
     NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
@@ -357,6 +477,7 @@ static NSString *XCReadText(NSString *p) {
 
 static BOOL XCWriteText(NSString *p, NSString *s) {
     if (!p || !s) return NO;
+    p = XCJBP(p);
     return [[s dataUsingEncoding:NSUTF8StringEncoding] writeToFile:p atomically:YES];
 }
 
@@ -909,8 +1030,18 @@ static NSString *XCClock(void) {
 
 // iOS 16 上根本没有 /bin/sh；越狱机的 sh 全在 /var/jb 下面（dash / bash 提供的）
 static NSString *XCShellCandidates(void) {
-    return @"/var/jb/usr/bin/dash /var/jb/usr/bin/bash /var/jb/usr/bin/sh /var/jb/bin/sh "
-           @"/var/jb/bin/dash /var/jb/usr/bin/zsh /bin/sh /usr/bin/sh /var/jb/usr/local/bin/bash";
+    NSMutableArray *a = [NSMutableArray array];
+    NSString *root = XCJB();
+    if (root) {
+        for (NSString *d in @[@"usr/bin", @"bin", @"usr/local/bin"]) {
+            for (NSString *n in @[@"dash", @"bash", @"sh", @"zsh"]) {
+                [a addObject:[[root stringByAppendingPathComponent:d] stringByAppendingPathComponent:n]];
+            }
+        }
+    }
+    [a addObjectsFromArray:@[@"/bin/sh", @"/usr/bin/sh",
+                             @"/var/jb/usr/bin/dash", @"/var/jb/usr/bin/bash"]];
+    return [a componentsJoinedByString:@" "];
 }
 
 static NSString *XCShellPath(void) {
@@ -931,28 +1062,46 @@ static NSString *XCShellPath(void) {
 
 // 找工具：按目录顺序返回第一个可执行的（找不到返回 nil）
 static NSString *XCFindTool(NSArray<NSString *> *names) {
-    NSArray *dirs = @[@"/var/jb/usr/bin", @"/var/jb/bin", @"/var/jb/usr/local/bin",
-                      @"/usr/bin", @"/usr/local/bin", @"/bin", @"/opt/homebrew/bin"];
+    NSMutableArray *dirs = [NSMutableArray array];
+    NSString *root = XCJB();
+    if (root) {
+        for (NSString *d in @[@"usr/bin", @"bin", @"usr/local/bin", @"basebin"]) {
+            [dirs addObject:[root stringByAppendingPathComponent:d]];
+        }
+    }
+    [dirs addObjectsFromArray:@[@"/var/jb/usr/bin", @"/usr/bin", @"/usr/local/bin", @"/bin"]];
     for (NSString *d in dirs) {
         for (NSString *n in names) {
             NSString *p = [d stringByAppendingPathComponent:n];
-            if (access(p.fileSystemRepresentation, X_OK) == 0) return p;
+            if (access(p.fileSystemRepresentation, X_OK) == 0) return XCJBP(p);
         }
     }
     return nil;
 }
 
-// App 视角能看见什么（一行说完，排错靠它区分"沙盒 vs 缺工具"）
+// App 视角能看见什么（排错靠它区分"路径不对 vs 沙盒不让起进程 vs 缺工具"）
 static NSString *XCEnvReport(void) {
-    NSString *sdk = @"/usr/share/SDKs/iPhoneOS.sdk";
-    NSString *c   = XCFindTool(@[@"clang", @"clang-14", @"clang-16", @"clang-17"]);
-    NSString *l   = XCFindTool(@[@"ldid"]);
-    NSString *p   = XCFindTool(@[@"python3", @"python"]);
-    return [NSString stringWithFormat:
-            @"App 视角：/var/jb 可读=%@  clang=%@  ldid=%@  python3=%@  SDK=%@",
-            (access("/var/jb", R_OK) == 0 ? @"是" : @"否"),
-            c ?: @"无", l ?: @"无", p ?: @"无",
-            (access(sdk.fileSystemRepresentation, R_OK) == 0 ? sdk : @"无")];
+    NSString *root  = XCJB();
+    NSString *c     = XCFindTool(@[@"clang", @"clang-14", @"clang-16", @"clang-17"]);
+    NSString *l     = XCFindTool(@[@"ldid"]);
+    NSString *p     = XCFindTool(@[@"python3", @"python"]);
+    NSString *sh    = XCShellPath();
+    NSString *sdk   = @"/usr/share/SDKs/iPhoneOS.sdk";
+    NSMutableString *m = [NSMutableString string];
+    if (root) [m appendFormat:@"越狱根 %@", root];
+    else      [m appendFormat:@"越狱根 ✗ 没找到（%@）", gJBWhy ?: @"?"];
+    [m appendFormat:@"\n/var/jb 可读 %@   roothide %@",
+     (access("/var/jb", R_OK) == 0 ? @"是" : @"否"),
+     ((root && ![root isEqualToString:@"/var/jb"]) ? @"是" : @"否")];
+    [m appendFormat:@"\nclang %@", c ?: @"✗ 无"];
+    [m appendFormat:@"\nldid  %@", l ?: @"✗ 无"];
+    [m appendFormat:@"\npython3 %@", p ?: @"✗ 无"];
+    [m appendFormat:@"\nsh    %@", sh ?: @"✗ 无"];
+    [m appendFormat:@"\nSDK   %@",
+     (access(sdk.fileSystemRepresentation, R_OK) == 0 ? sdk : @"✗ 设备没自带")];
+    if (sh)         [m appendFormat:@"\n起进程 %@", XCSpawnTest(sh, @[@"-c", @"true"])];
+    else if (c)     [m appendFormat:@"\n起进程 %@", XCSpawnTest(c, @[@"--version"])];
+    return m;
 }
 
 static BOOL XCIsWordChar(unichar c) {
@@ -2213,25 +2362,11 @@ static BOOL XCNameOK(NSString *s) {
 
 // 一进来就把自己交代清楚：版本 / 根目录 / 工具链在不在。截图就能定位问题
 - (void)runSelfCheck {
-    NSString *clangPath = @"/var/jb/usr/bin/clang";
-    NSString *ldidPath  = @"/var/jb/usr/bin/ldid";
-    NSString *sdkPath   = @"/usr/share/SDKs/iPhoneOS.sdk";
+    NSString *clangPath = XCFindTool(@[@"clang", @"clang-14", @"clang-16", @"clang-17"]);
     [self logLine:[NSString stringWithFormat:@"XCPad %@", XCVer] color:XCDim()];
     [self logLine:[NSString stringWithFormat:@"根目录 %@（%@）", XCRootDir, gRootNote ?: @"?"]
             color:XCDim()];
-    [self logLine:[NSString stringWithFormat:@"clang  %@", XCExists(clangPath) ? clangPath
-                                                                             : @"✗ 缺 /var/jb/usr/bin/clang"]
-            color:XCDim()];
-    [self logLine:[NSString stringWithFormat:@"ldid   %@", XCExists(ldidPath) ? ldidPath
-                                                                            : @"✗ 缺 /var/jb/usr/bin/ldid"]
-            color:XCDim()];
-    [self logLine:[NSString stringWithFormat:@"SDK    %@", XCIsDir(sdkPath) ? sdkPath
-                                                                          : @"设备没自带，用 Theos 的"]
-            color:XCDim()];
-    NSString *shPath = XCShellPath();
-    [self logLine:[NSString stringWithFormat:@"shell  %@", shPath ?: @"✗ 找不到（改走守护进程/直编）"]
-            color:shPath ? XCDim() : [UIColor systemRedColor]];
-    [self logLine:XCEnvReport() color:XCDim()];
+    [self logLine:XCEnvReport() color:(clangPath ? XCDim() : [UIColor systemRedColor])];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSDictionary *st = [XCXcpd probe:0.8];
         NSString *msg = st ? [NSString stringWithFormat:@"xcpd   √ 127.0.0.1:8231（clang=%@）",
@@ -3197,14 +3332,17 @@ static NSString *const XCStateKey = @"XCPadUIState";
 
 - (NSString *)baseEnv {
     return [NSString stringWithFormat:
-        @"export PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
+        // 世界 J：工具在 /usr/bin、/bin、/basebin；后面几段是给 rootless/兼容路径兜底的
+        @"export PATH=/usr/bin:/bin:/usr/local/bin:/basebin:/usr/sbin:/sbin"
+         ":/var/jb/usr/bin:/var/jb/bin:/rootfs/usr/bin:/rootfs/bin\n"
         @"export THEOS=%@\n"
         @"export THEOS_PACKAGE_SCHEME=rootless\n"
         @"export ARCH=%@\n"
         @"export XCP_ROUTE=%@\n"
         @"export XCPAD_TOOLS=%@\n"
-        @"export XCPAD=1\n", XCTheosDir, self.buildArch ?: @"arm64", self.routeChoice ?: @"auto",
-        XCResolvedToolsDir() ?: @"/var/jb/opt/xcpad/tools"];
+        @"export XCPAD=1\n",
+        XCJBToolPath(XCJBP(XCTheosDir)), self.buildArch ?: @"arm64", self.routeChoice ?: @"auto",
+        XCJBToolPath(XCResolvedToolsDir()) ?: @"/var/jb/opt/xcpad/tools"];
 }
 
 - (void)buildThenInstall:(BOOL)installAfter {
@@ -3234,8 +3372,10 @@ static NSString *const XCStateKey = @"XCPadUIState";
 
     NSString *env = [self baseEnv];
 
+    // 路径要给 vroot 世界能认的（jbroot 路径，或 /rootfs/ 前缀）
+    NSString *toolRoot = XCJBToolPath(root);
     NSString *script = [NSString stringWithFormat:@"%@\ncd %@ || exit 1\n%@\n",
-                        env, XCQ(root), cmd];
+                        env, XCQ(toolRoot), cmd];
 
     [self logLine:[NSString stringWithFormat:@"$ cd %@", root] color:[UIColor systemGrayColor]];
     [self logLine:[NSString stringWithFormat:@"$ %@", cmd] color:[UIColor systemGrayColor]];
@@ -3331,7 +3471,8 @@ static NSString *const XCStateKey = @"XCPadUIState";
                           @"/var/jb/opt/theos/sdks/iPhoneOS16.4.sdk",
                           @"/var/jb/opt/theos/sdks/iPhoneOS16.6.sdk"];
     for (NSString *c in sdkCands) {
-        if (access(c.fileSystemRepresentation, R_OK) == 0) { sdk = c; break; }
+        NSString *rp = XCJBP(c);
+        if (access(rp.fileSystemRepresentation, R_OK) == 0) { sdk = rp; break; }
     }
     if (!sdk) return NO;
 
