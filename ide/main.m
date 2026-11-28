@@ -51,7 +51,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.23-welcome";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.24-welcome2";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -2774,6 +2774,7 @@ static void XCAddRecent(NSString *dir) {
     if (!self) return nil;
     self.backgroundColor = [UIColor clearColor];
     self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
     self.rows = [NSMutableArray array];
 
     self.panel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
@@ -3439,36 +3440,16 @@ static void XCAddRecent(NSString *dir) {
     // 否则编辑器（有自己的底色）把它们整个挡住
     [self.view bringSubviewToFront:self.emptyView];
 
-    // 欢迎窗：盖在编辑区上；有打开的文件就藏起来
-    if (!self.welcome) {
-        self.welcome = [[XCWelcomeView alloc] initWithFrame:self.emptyView.frame];
-        __weak typeof(self) ws = self;
-        self.welcome.onNew = ^{ [ws onNew]; };
-        self.welcome.onClone = ^{
-            __strong typeof(ws) s = ws;
-            if (s) [s alertTitle:@"克隆 Git 仓库" message:@"这台设备上先 git clone 到 XCPad 目录，再用「打开现有项目…」；App 内直连网络克隆下一版再加。"];
-        };
-        self.welcome.onOpen = ^{
-            __strong typeof(ws) s = ws;
-            if (!s) return;
-            s.listDir = XCRootDir;
-            [s reloadList];
-            s.welcome.hidden = YES;
-        };
-        self.welcome.onPick = ^(NSString *dir) {
-            __strong typeof(ws) s = ws;
-            if (!s || !dir.length) return;
-            s.listDir = dir;
-            [s reloadList];
-            s.welcome.hidden = YES;
-            [s flash:[NSString stringWithFormat:@"已打开 %@", [dir lastPathComponent]]];
-        };
-        [self.view addSubview:self.welcome];
+    // 欢迎层：启动就挂上去，盖住整个编辑区；点了东西才收
+    [self ensureWelcome];
+    if (self.welcome && !self.welcome.hidden) {
+        CGFloat top = self.header.hidden ? 0.0
+                                         : (self.header.frame.origin.y + self.header.frame.size.height);
+        self.welcome.frame = CGRectMake(0, top, self.view.bounds.size.width,
+                                        self.view.bounds.size.height - top);
+        [self.view bringSubviewToFront:self.welcome];
+        [self.welcome updateRecents:XCRecents()];
     }
-    self.welcome.frame = self.emptyView.frame;
-    [self.view bringSubviewToFront:self.welcome];
-    self.welcome.hidden = (self.openFile.length > 0);
-    [self.welcome updateRecents:XCRecents()];
     [self.view bringSubviewToFront:self.compBox];
 
     [self reloadList];
@@ -3877,6 +3858,44 @@ static void XCAddRecent(NSString *dir) {
 }
 
 
+- (void)ensureWelcome {
+    if (self.welcome) return;
+    self.welcome = [[XCWelcomeView alloc] initWithFrame:self.view.bounds];
+    __weak typeof(self) ws = self;
+    self.welcome.onNew = ^{
+        __strong typeof(ws) s = ws;
+        if (!s) return;
+        [s dismissWelcome];
+        [s onNew];
+    };
+    self.welcome.onClone = ^{
+        __strong typeof(ws) s = ws;
+        if (s) [s alertTitle:@"克隆 Git 仓库"
+                     message:@"先在这台设备上 git clone 到 XCPad 目录，再用「打开现有项目…」；App 内直连克隆下一版再加。"];
+    };
+    self.welcome.onOpen = ^{
+        __strong typeof(ws) s = ws;
+        if (!s) return;
+        [s dismissWelcome];
+        s.listDir = XCRootDir;
+        [s reloadList];
+    };
+    self.welcome.onPick = ^(NSString *dir) {
+        __strong typeof(ws) s = ws;
+        if (!s || !dir.length) return;
+        [s dismissWelcome];
+        s.listDir = dir;
+        [s reloadList];
+        [s flash:[NSString stringWithFormat:@"已打开 %@", [dir lastPathComponent]]];
+    };
+    [self.view addSubview:self.welcome];
+}
+
+- (void)dismissWelcome {
+    if (!self.welcome) return;
+    self.welcome.hidden = YES;
+}
+
 - (void)pulseList {
     CGFloat dx = (self.listMotion > 0) ? 18.0 : ((self.listMotion < 0) ? -18.0 : 0.0);
     self.listMotion = 0;
@@ -4140,7 +4159,7 @@ static void XCAddRecent(NSString *dir) {
     self.openFile = path;
     self.projectRoot = [self projectRootFor:path];
     XCAddRecent(self.projectRoot);
-    self.welcome.hidden = YES;
+    [self dismissWelcome];
     self.editor.text = txt;
     self.editor.contentOffset = CGPointMake(0, 0);
     self.dirty = NO;
