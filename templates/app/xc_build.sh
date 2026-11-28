@@ -22,6 +22,11 @@ fi
 if [ -z "${SDK:-}" ] && [ -d /usr/share/SDKs/iPhoneOS.sdk ]; then
   SDK=/usr/share/SDKs/iPhoneOS.sdk
 fi
+# 守护进程由 launchd 拉起时，这个 sh 不一定带 vroot；用 JBROOT 拼物理路径兜底。
+# 实机 SDK 就在 jbroot 里：<jbroot>/usr/share/SDKs/iPhoneOS.sdk
+if [ -z "${SDK:-}" ] && [ -n "${JBROOT:-}" ] && [ -d "$JBROOT/usr/share/SDKs/iPhoneOS.sdk" ]; then
+  SDK="$JBROOT/usr/share/SDKs/iPhoneOS.sdk"
+fi
 THEOS="${THEOS:-/var/jb/opt/theos}"
 if [ -z "${SDK:-}" ]; then
   for base in "$THEOS/sdks" /var/jb/opt/xcpad/sdks; do
@@ -73,6 +78,13 @@ printf 'APPL????' > "$APP/PkgInfo"          # ★ 8 字节，缺了部分安装�
 [ -f InfoPlist.strings ] && cp InfoPlist.strings "$APP/InfoPlist.strings"
 [ -d Resources ] && cp -R Resources/. "$APP/"
 [ -d Assets ] && cp -R Assets "$APP/"
+
+# -g 会让 clang 把 dSYM 生成在可执行文件旁边，也就是 .app 里面 —— 污染 bundle、
+# 还会让安装器把 dSYM 当资源塞进去。移出去，别留在 Payload 里。
+if [ -d "$APP/$NAME.dSYM" ]; then
+  mv "$APP/$NAME.dSYM" "build/$NAME.app.dSYM"
+  echo "== dSYM 已移出 bundle → build/$NAME.app.dSYM"
+fi
 
 chmod 755 "$APP/$NAME"
 chmod 644 "$APP/Info.plist" "$APP/PkgInfo"

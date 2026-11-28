@@ -156,10 +156,10 @@ uicache -p /var/jb/Applications/XCPad.app
 
 实测已经把结论定死了（诊断 v0.18-probe2）：沙盒 App 能 `dlopen` 包内 dylib，但 `posix_spawn` 包内二进制直接 `errno=1 (Operation not permitted)`。**所以“把 clang 全塞进 IPA”这条路彻底走不通**，编译必须落在沙盒外。
 
-`XCPad-engine-0.18.deb` 就是把“沙盒外”做成一个包：
+`XCPad-engine-0.18.1.deb` 就是把“沙盒外”做成一个包（里面连 `tools/` 和 `templates/` 一起装到 `/var/jb/opt/xcpad`，真空机装完就能直接建项目、编译）：
 
 ```sh
-dpkg -i /var/mobile/Documents/XCPad-engine-0.18.deb
+dpkg -i /var/mobile/Documents/XCPad-engine-0.18.1.deb
 ```
 
 它做四件事：
@@ -167,7 +167,7 @@ dpkg -i /var/mobile/Documents/XCPad-engine-0.18.deb
 1. `Depends: python3, clang, ld64, ldid, curl, unzip` —— Sileo/dpkg 会自己把工具链拉齐，不用手动 apt install；
 2. 把稳定入口 `/var/mobile/XCPad/xcpd-boot.sh` 写到**真实根**（不在 jbroot 里），每次启动自己重新解析 jbroot，所以 jbroot 名字变了也不会傻掉；
 3. 装 LaunchDaemon（`com.fujiang.xcpd`，`RunAtLoad` + `KeepAlive`），开机自起、崩了自拉；
-4. 没有 SDK 时后台下一份（解到 `/var/mobile/XCPad/sdk/iPhoneOS.sdk`，日志 `sdk-fetch.log`）。
+4. SDK 优先用设备自带的 `<jbroot>/usr/share/SDKs/iPhoneOS.sdk`；真没有才后台下一份（解到 `/var/mobile/XCPad/sdk/iPhoneOS.sdk`，日志 `sdk-fetch.log`）。
 
 装完回到 TrollStore 版 XCPad 点「构建」，它自己会走 `127.0.0.1:8231`。自检：
 
@@ -178,6 +178,22 @@ tail -30 /var/mobile/XCPad/sdk-fetch.log              # SDK 下到了没
 ```
 
 重新越狱后：plist 落在 jbroot 里会跟着没，再跑一次上面那条 `dpkg -i` 就行（入口脚本和 SDK 在真实根，不用重下）。
+
+### A3.7 别被“SDK ✗ 设备没自带”骗了
+
+App 里「诊断」那行 `SDK ✗ 设备没自带` 是**沙盒视角**：它看的是 rootfs 的 `/usr/share/SDKs`。
+
+真实情况是 SDK 就在 jbroot 里（实测）：
+
+```
+<jbroot>/usr/share/SDKs/iPhoneOS.sdk     # 守护进程 / vroot 程序里就是 /usr/share/SDKs/iPhoneOS.sdk
+```
+
+所以当 `xcpd` 起来后，`/api/status` 里的 `sdk` 字段才是准的；App 自己那行永远是 ✗。两边对不上时以守护进程为准。
+
+模板 `xc_build.sh` 的 SDK 优先级也因此加了一层兜底：显式 `SDK` > `sdk.choice` > `/usr/share/SDKs`（vroot）> `$JBROOT/usr/share/SDKs`（物理路径）> Theos > `opt/xcpad/sdks`。
+
+另：`xc_build.sh` 现在会把 `clang -g` 产生的 `.dSYM` 从 `.app` 里挖出去（之前它被打进 `Payload/<name>.app/` 里，既胖又脏）。
 
 ### A3.6 沙盒为什么拦三层，以及 v0.18 在测什么
 
