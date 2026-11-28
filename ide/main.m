@@ -32,7 +32,7 @@ static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
 static NSString *const XCJB       = @"/var/jb";                  // rootless 根
-static NSString *const XCVer      = @"v0.8.1-launch";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.9-xcode";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -119,7 +119,13 @@ static NSString *XCResolvedToolsDir(void) {
 // 写不了退到 App 自己的 Documents/XCPad（TrollStore 沙盒形态也能用）
 // ---- 内置模板：模板目录没了也能建项目（只装 IPA 时的兜底）------------------
 static NSString *XCBuiltinAppMain(void) {
-    return @"#import <UIKit/UIKit.h>\n"
+    return @"//\n"
+           "//  main.m\n"
+           "//  __APPNAME__\n"
+           "//\n"
+           "//  Created by XCPad on __STAMP__.\n"
+           "//\n"
+           "\n"           "#import <UIKit/UIKit.h>\n"
            "@interface XCVC : UIViewController @end\n"
            "@implementation XCVC\n"
            "- (void)viewDidLoad {\n"
@@ -209,7 +215,13 @@ static NSString *XCBuiltinBuildSH(void) {
 
 // 插件（dylib）内置模板：界面里新建「插件」时用，模板目录没了也照样能建
 static NSString *XCBuiltinPluginMain(void) {
-    return @"// 插件（dylib）：注入目标 App 后 2 秒弹窗\n"
+    return @"//\n"
+           "//  main.m\n"
+           "//  __APPNAME__\n"
+           "//\n"
+           "//  Created by XCPad on __STAMP__.\n"
+           "//\n"
+           "\n"           "// 插件（dylib）：注入目标 App 后 2 秒弹窗\n"
            "#import <UIKit/UIKit.h>\n"
            "\n"
            "static UIWindow *XCPluginKeyWindow(void) {\n"
@@ -300,7 +312,13 @@ static NSString *XCBuiltinTweakControl(void) {
 }
 
 static NSString *XCBuiltinTweakXm(void) {
-    return @"%hook SpringBoard\n"
+    return @"//\n"
+           "//  Tweak.xm\n"
+           "//  __APPNAME__\n"
+           "//\n"
+           "//  Created by XCPad on __STAMP__.\n"
+           "//\n"
+           "\n"           "%hook SpringBoard\n"
            "- (void)applicationDidFinishLaunching:(id)app {\n"
            "    %orig;\n"
            "    NSLog(@\"[__APPNAME__] loaded\");\n"
@@ -545,6 +563,19 @@ typedef void (^XCDoneBlock)(int status);
 // ---------------------------------------------------------------------------
 // 新建项目向导：照视频里 Xcode 的「Choose a template」→「Choose options」两页
 // ---------------------------------------------------------------------------
+// Xcode 文件头里的日期 / 标题栏里的时间
+static NSString *XCStamp(void) {
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"yyyy/MM/dd";
+    return [df stringFromDate:[NSDate date]];
+}
+
+static NSString *XCClock(void) {
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"HH:mm";
+    return [df stringFromDate:[NSDate date]];
+}
+
 static BOOL XCNameOK(NSString *s) {
     if (s.length < 1 || s.length > 32) return NO;
     NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^[A-Za-z][A-Za-z0-9_]*$"
@@ -566,8 +597,11 @@ static BOOL XCNameOK(NSString *s) {
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, strong) UIStackView *stack;
 @property (nonatomic, strong) UIView *bottomBar;
-@property (nonatomic, strong) UIButton *leftBtn;
-@property (nonatomic, strong) UIButton *rightBtn;
+@property (nonatomic, strong) UIButton *leftBtn;    // 取消
+@property (nonatomic, strong) UIButton *prevBtn;    // 上一步
+@property (nonatomic, strong) UIButton *rightBtn;   // 下一步 / 创建
+@property (nonatomic, strong) UITextField *orgField;      // Organization Identifier
+@property (nonatomic, strong) UILabel *bundleValueLbl;    // 派生出来的 Bundle Identifier
 @property (nonatomic, strong) NSMutableArray<UIControl *> *cards;
 @property (nonatomic, strong) UITextField *nameField;
 @property (nonatomic, strong) UITextField *bundleField;
@@ -579,6 +613,12 @@ static BOOL XCNameOK(NSString *s) {
 - (void)clearStack;
 - (void)renderStep;
 - (void)addCard:(NSString *)kind icon:(NSString *)icon title:(NSString *)t desc:(NSString *)d;
+- (UIControl *)tile:(NSString *)kind icon:(NSString *)icon title:(NSString *)t;
+- (UIView *)tileRow:(NSArray *)pairs;
+- (UIView *)formRow:(NSString *)label content:(UIView *)content;
+- (UILabel *)greyLabel:(NSString *)v;
+- (UIView *)boxed:(UILabel *)l;
+- (void)onPrev;
 - (UIView *)boxWithLabel:(NSString *)lab content:(UIView *)content;
 - (UIView *)readOnlyRow:(NSString *)lab value:(NSString *)v;
 - (UITextField *)fieldWithPlaceholder:(NSString *)ph;
@@ -640,6 +680,11 @@ static BOOL XCNameOK(NSString *s) {
     self.rightBtn.translatesAutoresizingMaskIntoConstraints = NO;
     [self.bottomBar addSubview:self.rightBtn];
 
+    self.prevBtn = [self mkButton:@"上一步" primary:NO];
+    [self.prevBtn addTarget:self action:@selector(onPrev) forControlEvents:UIControlEventTouchUpInside];
+    self.prevBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.bottomBar addSubview:self.prevBtn];
+
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [self.titleLbl.topAnchor constraintEqualToAnchor:safe.topAnchor constant:16],
@@ -663,6 +708,10 @@ static BOOL XCNameOK(NSString *s) {
         [self.rightBtn.centerYAnchor constraintEqualToAnchor:self.bottomBar.centerYAnchor],
         [self.rightBtn.widthAnchor constraintEqualToConstant:88],
         [self.rightBtn.heightAnchor constraintEqualToConstant:32],
+        [self.prevBtn.trailingAnchor constraintEqualToAnchor:self.rightBtn.leadingAnchor constant:-8],
+        [self.prevBtn.centerYAnchor constraintEqualToAnchor:self.bottomBar.centerYAnchor],
+        [self.prevBtn.widthAnchor constraintEqualToConstant:88],
+        [self.prevBtn.heightAnchor constraintEqualToConstant:32],
         [self.stack.topAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.topAnchor constant:8],
         [self.stack.bottomAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.bottomAnchor constant:-16],
         [self.stack.leadingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.leadingAnchor constant:20],
@@ -707,64 +756,78 @@ static BOOL XCNameOK(NSString *s) {
     [self clearStack];
 
     if (self.step == 0) {
-        self.titleLbl.text = @"新建项目";
-        self.subLbl.text = @"选一个模板 —— iOS 应用类";
+        // 视频 0:29 —— Xcode 的「Choose a template for your new project」
+        self.titleLbl.text = @"为你的新项目选择一个模板：";
+        self.subLbl.text = @"iOS · Objective-C。点一个模板，再点「下一步」。";
         [self.leftBtn setTitle:@"取消" forState:UIControlStateNormal];
         [self.rightBtn setTitle:@"下一步" forState:UIControlStateNormal];
 
-        [self.stack addArrangedSubview:[self catLabel:@"iOS"]];
-        [self addCard:@"app"    icon:@"▣" title:@"App"
-                 desc:@"UIKit 代码 → build/名字.ipa"];
-        [self addCard:@"plugin" icon:@"◈" title:@"插件（dylib）"
-                 desc:@"注入用 → build/名字.dylib"];
-        [self addCard:@"tweak"  icon:@"⚙" title:@"Tweak（Theos）"
-                 desc:@"越狱插件 → packages/*.deb"];
+        [self.stack addArrangedSubview:[self catLabel:@"Application"]];
+        [self.stack addArrangedSubview:[self tileRow:@[ @[@"app", @"▣", @"App"] ]]];
+
+        [self.stack addArrangedSubview:[self catLabel:@"Framework & Library"]];
+        [self.stack addArrangedSubview:[self tileRow:@[ @[@"plugin", @"◈", @"插件 dylib"],
+                                                        @[@"tweak",  @"⚙", @"Tweak deb"] ]]];
+
+        UILabel *hint = [[UILabel alloc] init];
+        hint.text = @"App = 能装的 .ipa；插件 = 注入别人的 App（dylib）；Tweak = Theos 打的 .deb";
+        hint.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+        hint.textColor = XCDim2();
+        hint.numberOfLines = 2;
+        [self.stack addArrangedSubview:hint];
+
         // 之前选过的模板保持高亮
         for (UIControl *c in self.cards) {
             BOOL on = [c.accessibilityIdentifier isEqualToString:self.kind ?: @""];
             c.layer.borderColor = (on ? XCAccent() : XCLine()).CGColor;
-            c.backgroundColor = on ? XCSel() : XCNav();
+            c.backgroundColor = on ? XCSel() : XCBg();
         }
         [self updateNextEnabled];
         return;
     }
 
+    // 视频 0:32 —— Xcode 的「Choose options for your new project」
     NSString *kname = [self.kind isEqualToString:@"plugin"] ? @"插件（dylib）"
                      : ([self.kind isEqualToString:@"tweak"] ? @"Tweak（Theos）" : @"App");
-    self.titleLbl.text = @"项目选项";
+    self.titleLbl.text = @"为你的新项目选择选项：";
     self.subLbl.text = [NSString stringWithFormat:@"模板：%@", kname];
-    [self.leftBtn setTitle:@"上一步" forState:UIControlStateNormal];
+    [self.leftBtn setTitle:@"取消" forState:UIControlStateNormal];
     [self.rightBtn setTitle:@"创建" forState:UIControlStateNormal];
-    self.rightBtn.enabled = YES;
-    self.rightBtn.alpha = 1.0;
 
-    NSString *namePh = [self.kind isEqualToString:@"tweak"] ? @"MyTweak"
-                     : ([self.kind isEqualToString:@"plugin"] ? @"MyPlugin" : @"MyApp");
-    self.nameField = [self fieldWithPlaceholder:namePh];
-    [self.nameField addTarget:self action:@selector(onNameChanged) forControlEvents:UIControlEventEditingChanged];
-    [self.stack addArrangedSubview:[self boxWithLabel:@"Product Name" content:self.nameField]];
+    self.nameField = [self fieldWithPlaceholder:@"ProductName"];
+    [self.nameField addTarget:self action:@selector(onNameChanged)
+             forControlEvents:UIControlEventEditingChanged];
+    [self.stack addArrangedSubview:[self formRow:@"Product Name" content:self.nameField]];
 
-    if ([self.kind isEqualToString:@"app"]) {
-        self.bundleField = [self fieldWithPlaceholder:@"com.fujiang.myapp"];
-        [self.bundleField addTarget:self action:@selector(onBundleTyped)
-                  forControlEvents:UIControlEventEditingChanged];
-        [self.stack addArrangedSubview:[self boxWithLabel:@"Bundle Identifier" content:self.bundleField]];
-    } else {
-        // dylib 没有 bundle id；deb 的 Package 名字自动生成，不用人填
-        self.bundleField = nil;
-        NSString *why = [self.kind isEqualToString:@"plugin"]
-            ? @"dylib 没有包名（注入哪个 App 在 Filter.plist 里改）"
-            : @"deb 的 Package 自动用 com.fujiang.名字";
-        [self.stack addArrangedSubview:[self readOnlyRow:@"Bundle Identifier" value:why]];
-    }
+    [self.stack addArrangedSubview:[self formRow:@"Team"
+                                         content:[self boxed:[self greyLabel:@"个人团队（本机，免签名）"]]]];
 
-    [self.stack addArrangedSubview:[self readOnlyRow:@"Language" value:@"Objective-C"]];
-    [self.stack addArrangedSubview:[self readOnlyRow:@"Interface" value:@"UIKit（纯代码）"]];
+    self.orgField = [self fieldWithPlaceholder:@"com.fujiang"];
+    if (!self.orgField.text.length) self.orgField.text = @"com.fujiang";
+    [self.orgField addTarget:self action:@selector(onNameChanged)
+            forControlEvents:UIControlEventEditingChanged];
+    [self.stack addArrangedSubview:[self formRow:@"Organization Identifier" content:self.orgField]];
+
+    self.bundleValueLbl = [self greyLabel:@"com.fujiang.ProductName"];
+    [self.stack addArrangedSubview:[self formRow:@"Bundle Identifier"
+                                         content:[self boxed:self.bundleValueLbl]]];
+
+    [self.stack addArrangedSubview:[self formRow:@"Language"
+                                         content:[self boxed:[self greyLabel:@"Objective-C"]]]];
 
     self.minSeg = [[UISegmentedControl alloc] initWithItems:@[@"iOS 14.0", @"iOS 16.0"]];
     self.minSeg.selectedSegmentIndex = self.minIdx;
     [self.minSeg addTarget:self action:@selector(onMinChanged) forControlEvents:UIControlEventValueChanged];
-    [self.stack addArrangedSubview:[self boxWithLabel:@"Minimum Deployment" content:self.minSeg]];
+    [self.stack addArrangedSubview:[self formRow:@"Minimum Deployment" content:self.minSeg]];
+
+    UILabel *note = [[UILabel alloc] init];
+    note.text = ([self.kind isEqualToString:@"app"]
+                 ? @"Bundle Identifier 由 Organization + Product Name 自动拼出来，编译时直接用这个值。"
+                 : @"dylib / deb 不靠包名分发：注入哪个 App 在 Filter.plist 里改，deb 的 Package 自动生成。");
+    note.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightRegular];
+    note.textColor = XCDim2();
+    note.numberOfLines = 2;
+    [self.stack addArrangedSubview:note];
 
     self.pathLbl = [[UILabel alloc] init];
     self.pathLbl.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
@@ -773,6 +836,106 @@ static BOOL XCNameOK(NSString *s) {
     [self.stack addArrangedSubview:self.pathLbl];
 
     [self onNameChanged];
+}
+
+- (UIControl *)tile:(NSString *)kind icon:(NSString *)icon title:(NSString *)t {
+    UIControl *c = [[UIControl alloc] init];
+    c.translatesAutoresizingMaskIntoConstraints = NO;
+    c.backgroundColor = XCBg();
+    c.layer.cornerRadius = 8;
+    c.layer.borderWidth = 1;
+    c.layer.borderColor = XCLine().CGColor;
+    c.accessibilityIdentifier = kind;
+    [c addTarget:self action:@selector(onCardTap:) forControlEvents:UIControlEventTouchUpInside];
+    [c.heightAnchor constraintEqualToConstant:86].active = YES;
+
+    UILabel *ic = [[UILabel alloc] init];
+    ic.text = icon;
+    ic.font = [UIFont systemFontOfSize:24 weight:UIFontWeightRegular];
+    ic.textColor = XCAccent();
+    ic.textAlignment = NSTextAlignmentCenter;
+    ic.translatesAutoresizingMaskIntoConstraints = NO;
+    [c addSubview:ic];
+
+    UILabel *tl = [[UILabel alloc] init];
+    tl.text = t;
+    tl.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    tl.textColor = XCText();
+    tl.textAlignment = NSTextAlignmentCenter;
+    tl.translatesAutoresizingMaskIntoConstraints = NO;
+    [c addSubview:tl];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [ic.topAnchor constraintEqualToAnchor:c.topAnchor constant:14],
+        [ic.centerXAnchor constraintEqualToAnchor:c.centerXAnchor],
+        [ic.heightAnchor constraintEqualToConstant:28],
+        [tl.topAnchor constraintEqualToAnchor:ic.bottomAnchor constant:6],
+        [tl.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:6],
+        [tl.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-6],
+    ]];
+    return c;
+}
+
+- (UIView *)tileRow:(NSArray *)pairs {
+    UIStackView *row = [[UIStackView alloc] init];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.spacing = 10;
+    row.distribution = UIStackViewDistributionFillEqually;
+    row.alignment = UIStackViewAlignmentFill;
+    for (NSArray *p in pairs) {
+        if (p.count < 3) continue;
+        UIControl *c = [self tile:p[0] icon:p[1] title:p[2]];
+        [row addArrangedSubview:c];
+        [self.cards addObject:c];
+    }
+    return row;
+}
+
+- (UILabel *)greyLabel:(NSString *)v {
+    UILabel *l = [[UILabel alloc] init];
+    l.text = v;
+    l.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    l.textColor = XCDim2();
+    return l;
+}
+
+- (UIView *)boxed:(UILabel *)l {
+    UIView *box = [[UIView alloc] init];
+    box.backgroundColor = XCBar2();
+    box.layer.cornerRadius = 6;
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    [box addSubview:l];
+    [NSLayoutConstraint activateConstraints:@[
+        [l.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:8],
+        [l.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-8],
+        [l.centerYAnchor constraintEqualToAnchor:box.centerYAnchor],
+        [box.heightAnchor constraintEqualToConstant:34],
+    ]];
+    return box;
+}
+
+- (UIView *)formRow:(NSString *)label content:(UIView *)content {
+    UIView *box = [[UIView alloc] init];
+    UILabel *l = [[UILabel alloc] init];
+    l.text = label;
+    l.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+    l.textColor = XCDim();
+    l.textAlignment = NSTextAlignmentRight;
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [box addSubview:l];
+    [box addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [l.leadingAnchor constraintEqualToAnchor:box.leadingAnchor],
+        [l.widthAnchor constraintEqualToConstant:150],
+        [l.centerYAnchor constraintEqualToAnchor:content.centerYAnchor],
+        [content.leadingAnchor constraintEqualToAnchor:l.trailingAnchor constant:10],
+        [content.trailingAnchor constraintEqualToAnchor:box.trailingAnchor],
+        [content.topAnchor constraintEqualToAnchor:box.topAnchor constant:6],
+        [content.bottomAnchor constraintEqualToAnchor:box.bottomAnchor constant:-6],
+        [content.heightAnchor constraintGreaterThanOrEqualToConstant:34],
+    ]];
+    return box;
 }
 
 - (void)addCard:(NSString *)kind icon:(NSString *)icon title:(NSString *)t desc:(NSString *)d {
@@ -891,26 +1054,38 @@ static BOOL XCNameOK(NSString *s) {
     for (UIControl *x in self.cards) {
         BOOL on = (x == c);
         x.layer.borderColor = (on ? XCAccent() : XCLine()).CGColor;
-        x.backgroundColor = on ? XCSel() : XCNav();
+        x.backgroundColor = on ? XCSel() : XCBg();
     }
     [self updateNextEnabled];
 }
 
 - (void)updateNextEnabled {
-    BOOL ok = (self.kind.length > 0);
+    BOOL ok = NO;
+    if (self.step == 0) {
+        ok = (self.kind.length > 0);
+    } else {
+        NSString *n = [(self.nameField.text ?: @"") stringByTrimmingCharactersInSet:
+                       [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        ok = XCNameOK(n);
+    }
     self.rightBtn.enabled = ok;
     self.rightBtn.alpha = ok ? 1.0 : 0.45;
+    self.prevBtn.enabled = (self.step == 1);
+    self.prevBtn.alpha = self.prevBtn.enabled ? 1.0 : 0.45;
 }
 
+// Product Name / Organization 一变，Bundle Identifier 跟着变（Xcode 也是这么灰着显示的）
 - (void)onNameChanged {
-    NSString *name = self.nameField.text ?: @"";
-    if (self.bundleField && !self.bundleTouched) {
-        self.bundleField.text = name.length
-            ? [NSString stringWithFormat:@"com.fujiang.%@", [name lowercaseString]]
-            : @"";
-    }
+    NSString *name = [(self.nameField.text ?: @"") stringByTrimmingCharactersInSet:
+                      [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *org = [(self.orgField.text ?: @"") stringByTrimmingCharactersInSet:
+                     [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!org.length) org = @"com.fujiang";
+    self.bundleValueLbl.text = [NSString stringWithFormat:@"%@.%@", org,
+                                name.length ? name : @"ProductName"];
     self.pathLbl.text = [NSString stringWithFormat:@"路径  ~/XCPad/%@",
                          name.length ? name : @"（先填 Product Name）"];
+    [self updateNextEnabled];
 }
 
 - (void)onBundleTyped {
@@ -922,12 +1097,14 @@ static BOOL XCNameOK(NSString *s) {
 }
 
 - (void)onLeft {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)onPrev {
     if (self.step == 1) {
         self.step = 0;
         [self renderStep];
-        return;
     }
-    [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (void)onRight {
@@ -951,12 +1128,10 @@ static BOOL XCNameOK(NSString *s) {
         [self presentViewController:ac animated:YES completion:nil];
         return;
     }
-    NSString *bundle = @"";
-    if (self.bundleField) {
-        bundle = [(self.bundleField.text ?: @"") stringByTrimmingCharactersInSet:
-                  [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    }
-    if (!bundle.length) bundle = [NSString stringWithFormat:@"com.fujiang.%@", [name lowercaseString]];
+    NSString *org = [(self.orgField.text ?: @"") stringByTrimmingCharactersInSet:
+                     [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!org.length) org = @"com.fujiang";
+    NSString *bundle = [NSString stringWithFormat:@"%@.%@", org, name];
     NSString *minios = (self.minIdx == 0) ? @"14.0" : @"16.0";
     NSString *kind = self.kind;
     void (^cb)(NSString *, NSString *, NSString *, NSString *) = self.onCreate;
@@ -967,7 +1142,7 @@ static BOOL XCNameOK(NSString *s) {
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
     if (textField == self.nameField) {
-        [self.bundleField becomeFirstResponder];
+        [self.orgField becomeFirstResponder];
     } else {
         [textField resignFirstResponder];
     }
@@ -984,6 +1159,7 @@ static BOOL XCNameOK(NSString *s) {
 
 @property (nonatomic, strong) UIView *header;
 @property (nonatomic, strong) UILabel *titleLbl;
+@property (nonatomic, strong) UILabel *statusPill;   // 标题栏右侧：就绪 / 构建成功 / 构建失败
 @property (nonatomic, strong) NSMutableArray<UIButton *> *btns;
 @property (nonatomic, strong) UITableView *list;
 @property (nonatomic, strong) UITextView *editor;
@@ -1038,6 +1214,7 @@ static BOOL XCNameOK(NSString *s) {
 - (void)refreshRouteBtn;
 - (void)onSegChanged;
 - (NSString *)routeLabel;
+- (void)setBuildStatus:(NSString *)text color:(UIColor *)c;
 - (void)buildThenInstall:(BOOL)installAfter;
 - (void)doInstall;
 - (void)flash:(NSString *)msg;
@@ -1113,6 +1290,13 @@ static BOOL XCNameOK(NSString *s) {
     self.titleLbl.text = @"~/XCPad";
     self.titleLbl.lineBreakMode = NSLineBreakByTruncatingMiddle;
     [self.header addSubview:self.titleLbl];
+
+    self.statusPill = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    self.statusPill.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
+    self.statusPill.textColor = XCDim();
+    self.statusPill.textAlignment = NSTextAlignmentRight;
+    self.statusPill.text = @"就绪";
+    [self.header addSubview:self.statusPill];
 
     [self addButton:@"新建" action:@selector(onNew)];
     [self addButton:@"保存" action:@selector(onSave)];
@@ -1408,7 +1592,10 @@ static BOOL XCNameOK(NSString *s) {
         b.frame = CGRectMake(x - (w - bw), (toolH - 28) * 0.5, w, 28);
         x -= (w + gap);
     }
-    self.titleLbl.frame = CGRectMake(10, 0, MAX(40, x - 14), toolH);
+    // 标题栏右侧的构建状态（Xcode 的 "Build Succeeded | Today at 8:24 PM"）
+    CGFloat pillW = MIN(230, MAX(64, [self.statusPill sizeThatFits:CGSizeMake(260, toolH)].width + 6));
+    self.statusPill.frame = CGRectMake(x - 10 - pillW, 0, pillW, toolH);
+    self.titleLbl.frame = CGRectMake(10, 0, MAX(40, x - 20 - pillW), toolH);
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
@@ -1882,6 +2069,7 @@ static BOOL XCNameOK(NSString *s) {
         txt = [txt stringByReplacingOccurrencesOfString:@"__BUNDLEID__" withString:bundle];
         txt = [txt stringByReplacingOccurrencesOfString:@"__MINIOS__"
                                                    withString:(minios.length ? minios : @"14.0")];
+        txt = [txt stringByReplacingOccurrencesOfString:@"__STAMP__" withString:XCStamp()];
         XCWriteText(full, txt);
     }
     NSString *bs = [dst stringByAppendingPathComponent:@"xc_build.sh"];
@@ -2069,6 +2257,12 @@ static NSString *const XCStateKey = @"XCPadUIState";
 
 #pragma mark - 构建
 
+- (void)setBuildStatus:(NSString *)text color:(UIColor *)c {
+    self.statusPill.text = text;
+    self.statusPill.textColor = c ?: XCDim();
+    [self.view setNeedsLayout];
+}
+
 - (void)onBuild {
     [self buildThenInstall:NO];
 }
@@ -2106,6 +2300,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
 
     self.building = YES;
     self.pendingInstall = installAfter;
+    [self setBuildStatus:@"构建中…" color:[UIColor systemYellowColor]];
     [self.problems removeAllObjects];
     [self clearConsole];
     [self setConsoleVisible:YES];
@@ -2132,6 +2327,8 @@ static NSString *const XCStateKey = @"XCPadUIState";
         if (status == 0) {
             [self2 logLine:@"✓ 构建成功" color:[UIColor systemGreenColor]];
             self2.status.text = @"构建成功";
+            [self2 setBuildStatus:[NSString stringWithFormat:@"✓ 构建成功 · %@", XCClock()]
+                            color:[UIColor systemGreenColor]];
             [self2 reloadList];
             if (self2.pendingInstall) {
                 self2.pendingInstall = NO;
@@ -2140,6 +2337,9 @@ static NSString *const XCStateKey = @"XCPadUIState";
         } else {
             [self2 logLine:[NSString stringWithFormat:@"✗ 构建失败（exit %d）", status]
                      color:[UIColor systemRedColor]];
+            [self2 setBuildStatus:[NSString stringWithFormat:@"✗ 构建失败 · %lu 错误",
+                                   (unsigned long)self2.problems.count]
+                            color:[UIColor systemRedColor]];
             self2.status.text = [NSString stringWithFormat:@"构建失败 %d / 错误 %lu",
                                  status, (unsigned long)self2.problems.count];
             self2.pendingInstall = NO;

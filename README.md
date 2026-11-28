@@ -124,13 +124,14 @@ uicache -p /var/jb/Applications/XCPad.app
 
 右上角一串按钮：`新建 保存 ▶构建 安装 命令 日志 错误 路线`。
 
-**新建**是照 Xcode 那套两页向导：第一页选模板（App / 插件 dylib / Tweak 卡片，选中描蓝边）→ 第二页填 Product Name、**Bundle Identifier（只有 App 有；插件 dylib 和 Tweak deb 没有包名，自动用 `com.fujiang.名字`，dylib 注入哪个 App 在 `Filter.plist` 里改）**、Language（写死 Objective-C）、Interface、Minimum Deployment，路径实时显示 `~/XCPad/名字` → 「创建」。
+**新建**是照 Xcode 那套两页向导（照视频 `BV1SvRxBdEEA` 还原）：第一页 `Choose a template` —— `Application` 分组放 App，`Framework & Library` 分组放 插件 dylib / Tweak deb，方块卡片、选中描蓝边、没选模板「下一步」是灰的 → 第二页 `Choose options` —— Product Name（占位 `ProductName`）、Team（只读 个人团队）、Organization Identifier（默认 `com.fujiang`）、**Bundle Identifier（只读，实时 = Organization + 名字；dylib / deb 不靠包名分发，注入哪个 App 在 `Filter.plist` 里改）**、Language（写死 Objective-C）、Minimum Deployment，底下路径实时显示 `~/XCPad/名字` → 「创建」。名字不合规时「创建」也是灰的，不会让你点下去才弹错。
 
 **打开 App 就还原上次的界面**：项目目录、当前分段（文件/问题/产物）、打开的文件、光标位置、滚动位置、调试区开合、架构（arm64/arm64e）。存盘时机不止切后台——切后台 / 失活 / 退出 / 打字停顿 1 秒 / 滚动停住 / 开合调试区都会存，杀进程重开照样回到那一页（调试区写一行 `↺ 还原上次打开的…` 自证）。
 
 - **命令**：弹个输入框，跟 SSH 里一样跑一条，输出进调试区（顺手做自检：`clang --version`、`ls /var/mobile/XCPad`）。
 - **日志**：调试区现在有标题条（`调试区 · 构建输出`）+「清空 / 收起」，空的时候写一行提示，不再是一块黑。
-- 状态栏右下角有版本号（`v0.8.1-launch`），**装了新包先认这个**，对不上就是没装上。
+- 标题栏右侧有一颗状态字：`就绪` → `构建中…` → `✓ 构建成功 · 20:31` / `✗ 构建失败 · 3 错误`（Xcode 的 `Build Succeeded | Today at 8:24 PM` 那一挂）。
+- 状态栏右下角有版本号（`v0.9-xcode`），**装了新包先认这个**，对不上就是没装上。
 
 三条自检命令（哪条挂了一眼就知道挂在哪）：
 

@@ -1,5 +1,6 @@
 //
 //  __APPNAME__ —— XCPad App 模板
+//  Created by XCPad on __STAMP__.
 //  纯 UIKit + Objective-C，设备上用 clang 直接编译成 arm64 Mach-O
 //
 #import <UIKit/UIKit.h>

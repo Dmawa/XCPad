@@ -1,3 +1,9 @@
+//
+//  main.m
+//  __APPNAME__
+//
+//  Created by XCPad on __STAMP__.
+//
 // 插件（dylib）：注入目标 App 后 2 秒弹窗，弹出来就说明真加载了
 // 编译：sh xc_build.sh  →  build/__APPNAME__.dylib
 // 注入：TrollFools 直接喂 dylib；越狱机也可以点「安装」放进注入目录
