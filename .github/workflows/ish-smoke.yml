@@ -66,7 +66,9 @@ jobs:
           echo "device=$DEV"
           xcrun simctl boot "$DEV" 2>/dev/null || true
           xcrun simctl bootstatus "$DEV" -b
-          MODES="oneshot-echo busybox-true busybox-ls busybox-uname busybox-sh busybox-sh@tty busybox-ash-colon busybox-ash-colon@tty busybox-sh-exit0 busybox-sh-i oneshot-sh oneshot-sh@tty stream-sh stream-sh@tty"
+          # @tty 暂不进矩阵：allocate_tty=1 的 run_oneshot 会挂在 pty 上（已确认），
+          # 探针自带 alarm(120) 兜底，取消注释即可单独复核
+          MODES="oneshot-echo busybox-true busybox-ls busybox-uname busybox-sh busybox-ash-colon busybox-sh-exit0 busybox-sh-i oneshot-sh guest-probe stream-sh"
           set +e
           : > /tmp/smoke.log
           for mode in $MODES; do

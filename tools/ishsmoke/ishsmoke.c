@@ -70,6 +70,18 @@ static void on_crash(int sig) {
     _exit(70 + (sig & 0x3f));
 }
 
+/* 自带宽dog：perl alarm / 外层 timeout 都杀不掉「已经挂在 run_oneshot 里的 guest」，
+ * 只有探针自己退出，管道才会关，CI 才不会整个卡死。 */
+static void on_alarm(int sig) {
+    (void)sig;
+    char buf[192];
+    int n = snprintf(buf, sizeof buf, "\n===== WATCHDOG 超时 step=%s =====\n", g_step);
+    if (n > 0) {
+        write(2, buf, (size_t)n);
+    }
+    _exit(90);
+}
+
 static void step(const char *s) {
     g_step = s;
     fprintf(stderr, "[step] %s\n", s);
@@ -98,6 +110,8 @@ int main(int argc, char **argv) {
     signal(SIGILL, on_crash);
     signal(SIGBUS, on_crash);
     signal(SIGFPE, on_crash);
+    signal(SIGALRM, on_alarm);
+    alarm(120);   /* 单模式硬上限：超了直接退，别拖死 CI */
 
     const char *root = (argc > 1) ? argv[1] : "fs";
     const char *raw = (argc > 2) ? argv[2] : "oneshot-sh";
@@ -135,6 +149,15 @@ int main(int argc, char **argv) {
     static const char *av_bb_sh_exit0[] = {"/bin/busybox", "sh", "-c", "exit 0", NULL};
     static const char *av_bb_sh_i[] = {"/bin/busybox", "sh", "-i", NULL};
     static const char *av_bb_uname[] = {"/bin/busybox", "uname", "-a", NULL};
+    static const char *av_guest_probe[] = {
+        "/bin/sh", "-c",
+        "echo '--- /usr/bin ---'; ls /usr/bin | head -8; "
+        "echo '--- apk ---'; (apk --version 2>&1 | head -3) || echo 'no apk'; "
+        "echo '--- cc ---'; (cc --version 2>&1 | head -2) || echo 'no cc'; "
+        "echo '--- lib ---'; ls /lib | head -8; "
+        "echo '--- etc/os-release ---'; (cat /etc/os-release 2>&1 | head -4) || echo 'no os-release'",
+        NULL
+    };
 
     const char *const *cmd_argv = av_sh;
     uint32_t timeout_ms = 30000;
@@ -152,6 +175,8 @@ int main(int argc, char **argv) {
         cmd_argv = av_bb_sh_exit0;
     } else if (!strcmp(mode, "busybox-uname")) {
         cmd_argv = av_bb_uname;
+    } else if (!strcmp(mode, "guest-probe")) {
+        cmd_argv = av_guest_probe;
     } else if (!strcmp(mode, "busybox-sh-i")) {
         cmd_argv = av_bb_sh_i;
         timeout_ms = 8000;   /* -i 会一直读 stdin，只关心它是「炸」还是「等」 */
