@@ -211,6 +211,35 @@ int main(int argc, char **argv) {
         "echo '--- gcc cc1 ---'; gcc -print-prog-name=cc1; ls /usr/libexec/gcc 2>&1 | head -3",
         NULL
     };
+    /* 把 iOS SDK 存根 + ldid 拉进 guest（guest 能联网，用 apk 装 curl 走 TLS） */
+    static const char *av_ios_install[] = {
+        "/bin/sh", "-c",
+        "apk add --no-cache curl xz tar >/dev/null 2>&1; "
+        "echo '--- sdk ---'; "
+        "curl -sSL -o /tmp/sdk.tar.xz 'https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz' && ls -l /tmp/sdk.tar.xz; "
+        "mkdir -p /opt/sdk; "
+        "tar -xJf /tmp/sdk.tar.xz -C /opt/sdk 2>&1 | tail -2; "
+        "ls -d /opt/sdk/*.sdk 2>&1 | head -2; "
+        "echo '--- ldid ---'; "
+        "curl -sSL -o /opt/ldid 'https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_aarch64' && chmod +x /opt/ldid && ls -l /opt/ldid; "
+        "/opt/ldid 2>&1 | head -3",
+        NULL
+    };
+    /* 真正的一道门：链接出 Mach-O 可执行文件并签名 */
+    static const char *av_ios_build[] = {
+        "/bin/sh", "-c",
+        "mkdir -p /tmp/h; "
+        "printf '#include <stdio.h>\nint main(void){puts(\"IOS-HELLO\");return 0;}\n' > /tmp/h/hello.c; "
+        "echo '--- link ---'; "
+        "clang -target arm64-apple-ios16.0 -isysroot /opt/sdk/iPhoneOS16.5.sdk "
+        "-fuse-ld=lld --ld-path=/usr/bin/ld64.lld -O0 /tmp/h/hello.c -o /tmp/h/hello 2>&1 | tail -25; "
+        "echo '--- file ---'; ls -l /tmp/h/hello 2>&1; file /tmp/h/hello 2>&1; "
+        "echo '--- sign ---'; "
+        "((/opt/ldid -S /tmp/h/hello && echo SIGN-OK) || echo SIGN-FAIL); "
+        "echo '--- verify ---'; /opt/ldid -e /tmp/h/hello 2>&1 | head -3; "
+        "sha256sum /tmp/h/hello 2>&1",
+        NULL
+    };
     static const char *av_net_check[] = {
         "/bin/sh", "-c",
         "echo '--- resolv.conf ---'; (cat /etc/resolv.conf 2>&1 | head -4) || echo 'no resolv.conf'; "
@@ -260,6 +289,14 @@ int main(int argc, char **argv) {
         timeout_ms = 840000;
     } else if (!strcmp(mode, "clang-probe")) {
         cmd_argv = av_clang_probe;
+    } else if (!strcmp(mode, "ios-install")) {
+        cmd_argv = av_ios_install;
+        wd_sec = 900;
+        timeout_ms = 840000;
+    } else if (!strcmp(mode, "ios-build")) {
+        cmd_argv = av_ios_build;
+        wd_sec = 600;
+        timeout_ms = 540000;
     } else if (!strcmp(mode, "net-check")) {
         cmd_argv = av_net_check;
         timeout_ms = 40000;
