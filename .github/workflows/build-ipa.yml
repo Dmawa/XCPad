@@ -77,7 +77,7 @@ jobs:
           cp -R templates "$APP/templates"
           mkdir -p "$APP/tools"
           cp tools/ipa.py tools/xcpd.py tools/xcp tools/xcp-serve \
-             tools/xc-smoke.sh tools/xc-apptest.sh "$APP/tools/"
+             tools/xc-smoke.sh tools/xc-apptest.sh tools/xc-diag.sh "$APP/tools/"
           cp -R tools/web "$APP/tools/web"
           chmod -R 0755 "$APP/templates" "$APP/tools"
           test -f "$APP/templates/app/xc_build.sh"       || { echo "✗ app 模板没进包"; exit 1; }

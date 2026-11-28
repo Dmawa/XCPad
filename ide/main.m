@@ -33,7 +33,7 @@ static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
 static NSString *const XCJB       = @"/var/jb";                  // rootless 根
-static NSString *const XCVer      = @"v0.13-daemon";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.14-diag";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -739,6 +739,7 @@ typedef void (^XCDoneBlock)(int status);
 @interface XCXcpd : NSObject
 + (NSString *)base;
 + (NSDictionary *)probe:(NSTimeInterval)timeout;      // 连不上返回 nil
++ (NSDictionary *)getJSON:(NSString *)path timeout:(NSTimeInterval)timeout;
 + (void)buildDir:(NSString *)dir
            route:(NSString *)route
          install:(BOOL)install
@@ -749,6 +750,27 @@ typedef void (^XCDoneBlock)(int status);
 @implementation XCXcpd
 
 + (NSString *)base { return @"http://127.0.0.1:8231"; }
+
++ (NSDictionary *)getJSON:(NSString *)path timeout:(NSTimeInterval)timeout {
+    NSURL *u = [NSURL URLWithString:[self.base stringByAppendingString:path]];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
+    req.timeoutInterval = timeout;
+    req.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+
+    __block NSDictionary *out = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            if (data.length && !err) {
+                id o = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+                if ([o isKindOfClass:[NSDictionary class]]) out = o;
+            }
+            dispatch_semaphore_signal(sem);
+        }] resume];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
+                                               (int64_t)((timeout + 0.5) * NSEC_PER_SEC)));
+    return out;
+}
 
 + (NSDictionary *)probe:(NSTimeInterval)timeout {
     NSURL *u = [NSURL URLWithString:[self.base stringByAppendingString:@"/api/status"]];
@@ -1859,6 +1881,7 @@ static BOOL XCNameOK(NSString *s) {
 - (void)onPullRefresh;
 - (void)onBecameActive;
 - (void)onJumpError;
+- (void)onDiag;
 - (void)onRoute;
 - (void)refreshRouteBtn;
 - (void)onSegChanged;
@@ -1975,6 +1998,7 @@ static BOOL XCNameOK(NSString *s) {
     [self addButton:@"命令" action:@selector(onCommand)];
     [self addButton:@"日志" action:@selector(onToggleConsole)];
     [self addButton:@"错误" action:@selector(onJumpError)];
+    [self addButton:@"诊断" action:@selector(onDiag)];
     self.routeBtn = [self addButton:@"路线" action:@selector(onRoute)];
     [self refreshRouteBtn];
 
@@ -3751,6 +3775,57 @@ static NSString *const XCStateKey = @"XCPadUIState";
 
 - (void)onToggleConsole {
     [self setConsoleVisible:!self.consoleVisible];
+}
+
+- (void)onDiag {
+    NSString *proj = self.projectRoot ?: @"（没打开项目）";
+    NSArray *head = @[
+        [NSString stringWithFormat:@"== XCPad 诊断 %@ ==", XCVer],
+        [NSString stringWithFormat:@"root    %@ (%@)", XCRootDir ?: @"?", gRootNote ?: @"?"],
+        [NSString stringWithFormat:@"proj    %@", proj],
+        [NSString stringWithFormat:@"sh      %@", XCShellPath() ?: @"✗ 没有"],
+        XCEnvReport(),
+    ];
+    [self setConsoleVisible:YES];
+    [self logLine:[head componentsJoinedByString:@"\n"] color:[UIColor colorWithWhite:0.88 alpha:1]];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSDictionary *st = [XCXcpd getJSON:@"/api/status" timeout:1.2];
+        NSDictionary *dg = st ? [XCXcpd getJSON:@"/api/diag" timeout:2.0] : nil;
+        NSMutableArray *out = [head mutableCopy];
+        if (st) {
+            [out addObject:[NSString stringWithFormat:@"xcpd    √ clang=%@ sdk=%@ jailbreak=%@",
+                            st[@"clang"] ?: @"?", st[@"sdk"] ?: @"?", st[@"jailbreak"] ?: @"?"]];
+        } else {
+            [out addObject:@"xcpd    × 127.0.0.1:8231 连不上"];
+            [out addObject:@"        先跑：sh /var/jb/opt/xcpad/install/05-daemon.sh"];
+        }
+        if ([dg isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *w = dg[@"which"];
+            NSArray *sdk = dg[@"sdk_hit"];
+            [out addObject:[NSString stringWithFormat:@"守护    user=%@ uname=%@ root可写=%@",
+                            dg[@"user"] ?: @"?", dg[@"uname"] ?: @"?", dg[@"root_writable"]]];
+            [out addObject:[NSString stringWithFormat:@"守护    jb=%@ real=%@ 可读=%@",
+                            dg[@"jb"] ?: @"?", dg[@"jb_real"] ?: @"?", dg[@"jb_readable"]]];
+            [out addObject:[NSString stringWithFormat:@"守护    which clang=%@ ldid=%@ py=%@ make=%@",
+                            w[@"clang"] ?: @"-", w[@"ldid"] ?: @"-",
+                            w[@"python3"] ?: @"-", w[@"make"] ?: @"-"]];
+            [out addObject:[NSString stringWithFormat:@"守护    sdk=%@",
+                            [sdk isKindOfClass:[NSArray class]] && sdk.count
+                                ? [sdk componentsJoinedByString:@" , "] : @"没找到"]];
+            [out addObject:[NSString stringWithFormat:@"守护    PATH=%@", dg[@"path"] ?: @""]];
+        }
+        NSString *blk = [out componentsJoinedByString:@"\n"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s logLine:blk color:[UIColor colorWithWhite:0.88 alpha:1]];
+            [UIPasteboard generalPasteboard].string = blk;
+            [s alertTitle:@"诊断已复制"
+                  message:@"整段发我，我就能定位。内容是：版本 / 根目录 / sh / App 视角 / 守护进程视角。"];
+        });
+    });
 }
 
 - (void)onJumpError {

@@ -133,6 +133,7 @@ uicache -p /var/jb/Applications/XCPad.app
 - 标题栏右侧有一颗状态字：`就绪` → `构建中…` → `✓ 构建成功 · 20:31` / `✗ 构建失败 · 3 错误`（Xcode 的 `Build Succeeded | Today at 8:24 PM` 那一挂）。
 - **⚙ 设置**（标签条最右边）＝ Xcode 的 `General / Build Settings`：`通用` 页显示 Product Name / 产物类型 / Bundle Identifier / 最低系统版本 / 路径（全从 Info.plist、Makefile 读出来）；`编译` 页能改 **架构（arm64 / arm64e）**、**路线（原生 / 内嵌 Linux / 自动）**、**SDK**（点一下从 `/var/jb/opt/xcpad/sdks` + 设备内置里挑），改完下一次「构建」生效，命令行的 `xcp` 也认。
 - **编辑器补全（Xcode 那个下拉）**：打两个字母以上，光标下面弹一颗列表，UIKit 常用符号 + 当前文件里出现过的词都在里面；点它就补，回车直接选第一条，不想要继续打字它自己让开。
+- **编译不了先点「诊断」**：App 工具栏最右那个按钮，一点把版本/根目录/sh/App 视角/守护进程视角打包进剪贴板；终端版是 `sh /var/jb/opt/xcpad/tools/xc-diag.sh`。
 - **装哪个 IPA 是两条不同的路**（别装错）：
   - `XCPad-root.ipa`（entitlements 带 `platform-application` + `no-sandbox` + `no-container`）→ **只给形态 A**：解压后 `cp -R Payload/XCPad.app /var/jb/Applications/` + `ldid -S`。**丢给 TrollStore 会起不来**（变成 platform binary，amfid 直接拒，报告 4.4）。
   - `XCPad-sandbox.ipa`（`app-sandbox`）→ 给 TrollStore / AltStore，一定能起，但沙盒里不能 exec，编译靠守护进程。
@@ -142,7 +143,7 @@ uicache -p /var/jb/Applications/XCPad.app
   2. **没 sh 但守护进程开着**（`xcp-serve start`，127.0.0.1:8231）→ App 只发 HTTP，编译在守护进程里做；这条专治 TrollStore 沙盒装法（报告 4.4：沙盒 App 一律 `exec` 被拒）；
   3. **两者都没有但机器上有 clang** → **免 shell 直编**：`clang` / `ldid` / `python3 ipa.py` 直接 `posix_spawn`（`XCRunner runExec:`），不经过任何 shell；App 和插件都能出。
   三条都不通才弹窗，弹窗第一行是 `App 视角：/var/jb 可读=? clang=? ldid=? python3=?`，一眼分清是沙盒拦着还是工具没装。
-- 状态栏右下角有版本号（`v0.13-daemon`），**装了新包先认这个**，对不上就是没装上。
+- 状态栏右下角有版本号（`v0.14-diag`），**装了新包先认这个**，对不上就是没装上。
 
 三条自检命令（哪条挂了一眼就知道挂在哪）：
 

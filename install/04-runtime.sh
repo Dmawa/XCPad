@@ -28,6 +28,7 @@ cp "$KIT/tools/xcp"        /var/jb/usr/bin/xcp
 cp "$KIT/tools/xcp-serve"  /var/jb/usr/bin/xcp-serve
 cp "$KIT/tools/xcpd.py"    /var/jb/opt/xcpad/tools/xcpd.py
 cp "$KIT/tools/ipa.py"     /var/jb/opt/xcpad/tools/ipa.py
+[ -f "$KIT/tools/xc-diag.sh" ] && cp "$KIT/tools/xc-diag.sh" /var/jb/opt/xcpad/tools/xc-diag.sh
 cp -R "$KIT/tools/web/."   /var/jb/opt/xcpad/tools/web/
 chmod 0755 /var/jb/usr/bin/xcp /var/jb/usr/bin/xcp-serve
 chmod 0755 /var/jb/opt/xcpad/tools/xcpd.py /var/jb/opt/xcpad/tools/ipa.py

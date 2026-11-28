@@ -491,6 +491,34 @@ class Handler(BaseHTTPRequestHandler):
                     "routes": routes_status(),
                 })
 
+            if p == "/api/diag":
+                # 守护进程视角的自检：App 那边看不到 /var/jb 时，靠这个判断是
+                # "工具没装" 还是 "守护进程自己也没权限/没 PATH"
+                import platform
+                def which(x):
+                    return shutil.which(x) or ""
+                sdk_hit = [s for s in ("/usr/share/SDKs/iPhoneOS.sdk",
+                                       os.path.join(JB, "opt/theos/sdks/iPhoneOS16.5.sdk"),
+                                       os.path.join(JB, "opt/theos/sdks/iPhoneOS16.4.sdk"))
+                           if os.path.isdir(s)]
+                return self._json({
+                    "ok": True,
+                    "pid": os.getpid(),
+                    "user": __import__("getpass").getuser(),
+                    "uname": platform.machine() + " / Darwin " + platform.release(),
+                    "cwd": os.getcwd(),
+                    "jb": JB,
+                    "jb_real": os.path.realpath(JB),
+                    "jb_readable": os.access(JB, os.R_OK),
+                    "path": os.environ.get("PATH", ""),
+                    "which": {"clang": which("clang"), "ldid": which("ldid"),
+                              "python3": which("python3") or which("python"),
+                              "make": which("make"), "dpkg": which("dpkg")},
+                    "sdk_hit": sdk_hit,
+                    "root": ROOT,
+                    "root_writable": os.access(ROOT, os.W_OK),
+                })
+
             if p == "/api/list":
                 d = q.get("dir", [""])[0]
                 path = safe_path(d, must_exist=True)

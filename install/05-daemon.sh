@@ -19,6 +19,26 @@ ROOTDIR=/var/mobile/XCPad
 LOG=$ROOTDIR/xcpd.log
 ERR=$ROOTDIR/xcpd.err
 
+if [ "$1" = "--check" ]; then
+    echo "== 守护状态自检"
+    echo "plist   : $PLIST $([ -f "$PLIST" ] && echo 在 || echo 不在)"
+    echo "python  : $PY"
+    echo "xcpd.py : $DAEMON $([ -f "$DAEMON" ] && echo 在 || echo 不在)"
+    echo "jb      : $(readlink -f /var/jb 2>/dev/null || echo /var/jb)"
+    launchctl print system/$LABEL 2>/dev/null | head -12 || echo "launchctl 没有 $LABEL"
+    ps -A 2>/dev/null | grep -c xcpd.py | sed 's/^/xcpd 进程数: /'
+    "$PY" - <<'PY_EOF' || true
+import json, urllib.request
+for path in ("/api/status", "/api/diag"):
+    try:
+        d = json.load(urllib.request.urlopen("http://127.0.0.1:8231" + path, timeout=3))
+        print(path, "->", json.dumps(d, ensure_ascii=False)[:600])
+    except Exception as e:
+        print(path, "-> 连不上:", e)
+PY_EOF
+    exit 0
+fi
+
 if [ "$1" = "--off" ]; then
     launchctl bootout system/$LABEL 2>/dev/null || true
     launchctl unload -w "$PLIST" 2>/dev/null || true
