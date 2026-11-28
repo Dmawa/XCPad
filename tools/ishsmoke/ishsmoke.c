@@ -536,7 +536,8 @@ int main(int argc, char **argv) {
         cmd_argv = av_ios_build;
         wd_sec = 600;
         timeout_ms = 540000;
-    } else if (!strcmp(mode, "provision") || !strcmp(mode, "check-provision")) {
+    } else if (!strcmp(mode, "provision-apk") || !strcmp(mode, "provision-finish") ||
+               !strcmp(mode, "check-provision")) {
         wd_sec = 1800;      /* 装 400MB 工具链很慢，看门狗放宽 */
         timeout_ms = 1500000;
     } else if (!strcmp(mode, "net-check")) {
@@ -577,31 +578,38 @@ int main(int argc, char **argv) {
     printf("BOOT-OK\n");
     printf("TIME boot_ms=%.0f\n", tm_boot1 - tm_boot0);
 
-    if (!strcmp(mode, "provision")) {
+    /* 打包用第一步：在 guest 里 apk 装工具链（单独一个进程，只开 1 次会话）。
+     为什么拆两个进程：同一个进程连开 3 次会话后，再 spawn 会在 build_spawn_payload 里 SIGSEGV。 */
+    if (!strcmp(mode, "provision-apk")) {
+        int bad = run_script(inst,
+            "apk add --no-cache clang17 clang17-libs clang17-headers lld lld-libs llvm17-libs "
+            "2>&1 | tail -4; apk cache clean 2>/dev/null; echo BATCH-1-DONE; "
+            "apk add --no-cache make binutils zip xz 2>&1 | tail -4; "
+            "apk cache clean 2>/dev/null; echo BATCH-2-DONE",
+            "apk", 1500000);
+        ish_embed_shutdown(inst, 3000);
+        printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
+               mode, bad, bad ? 1 : 0, bad ? 0 : 1);
+        printf(bad ? "SMOKE-FAIL\n" : "SMOKE-PASS\n");
+        return bad ? 12 : 0;
+    }
+
+    /* 打包用第二步：推 SDK / ldid 进去，解包、装 ldid、写 clang 包装脚本、打标记（2 次会话） */
+    if (!strcmp(mode, "provision-finish")) {
         const char *sdk_path = (argc > 3) ? argv[3] : NULL;
         const char *ldid_path = (argc > 4) ? argv[4] : NULL;
-        printf("PROVISION sdk=%s ldid=%s\n", sdk_path ? sdk_path : "(null)",
+        printf("PROVISION-FINISH sdk=%s ldid=%s\n", sdk_path ? sdk_path : "(null)",
                ldid_path ? ldid_path : "(null)");
         if (!sdk_path || !ldid_path) {
             printf("MFMT|mode=%s|tty=0|rc=-1|exit=-1|sig=0|to=1|ok=0\n", mode);
             ish_embed_shutdown(inst, 1000);
             return 13;
         }
-        /* 全流程只开 3 次会话：同一进程里第 5 次 ish_embed_spawn 会 SIGSEGV（实测在 build_spawn_payload） */
-        int bad = 0;
-        bad |= run_script(inst,
-            "apk add --no-cache clang17 clang17-libs clang17-headers lld lld-libs llvm17-libs "
-            "2>&1 | tail -4; apk cache clean 2>/dev/null; echo BATCH-1-DONE; "
-            "apk add --no-cache make binutils zip xz 2>&1 | tail -4; "
-            "apk cache clean 2>/dev/null; echo BATCH-2-DONE",
-            "apk", 1200000);
+        const char *hosts[2] = { sdk_path, ldid_path };
+        const char *guests[2] = { "/tmp/sdk.tar.xz", "/tmp/ldid" };
+        int bad = push_files(inst, hosts, guests, 2);
         if (bad == 0) {
-            const char *hosts[2] = { sdk_path, ldid_path };
-            const char *guests[2] = { "/tmp/sdk.tar.xz", "/tmp/ldid" };
-            bad |= push_files(inst, hosts, guests, 2);
-        }
-        if (bad == 0) {
-            bad |= run_script(inst,
+            bad = run_script(inst,
                 "set -e; "
                 "mkdir -p /opt/sdk /opt/xcpad/bin /usr/local/bin; "
                 "tar -xJf /tmp/sdk.tar.xz -C /opt/sdk; "

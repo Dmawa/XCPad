@@ -84,11 +84,16 @@ jobs:
           xcrun simctl bootstatus "$DEV" -b
           : > /tmp/provision.log
           # iSH 的 JIT 有偶发崩溃（实测装 400MB 工具链时 SIGSEGV 在 jit_crash_handler），整步最多重试 2 次
+          # 分成两个进程跑：同一个进程里连开 3 次会话后再 spawn 会 SIGSEGV（iSH 的 build_spawn_payload）
+          # 阶段一：apk 装工具链（1 次会话）；阶段二：推 SDK/ldid + 解包装配（2 次会话）
           ok=0
           for attempt in 1 2; do
             echo "===== provision attempt $attempt =====" | tee -a /tmp/provision.log
             perl -e 'alarm shift; exec @ARGV' 1500 \
-              xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision \
+              xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision-apk \
+              2>&1 | tee -a /tmp/provision.log || true
+            perl -e 'alarm shift; exec @ARGV' 900 \
+              xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision-finish \
               /tmp/iPhoneOS16.5.sdk.tar.xz /tmp/ldid_linux_aarch64 2>&1 | tee -a /tmp/provision.log || true
             if grep -q 'PROVISION-OK' /tmp/provision.log; then ok=1; break; fi
             echo "---- attempt $attempt 失败，重试 ----" | tee -a /tmp/provision.log
