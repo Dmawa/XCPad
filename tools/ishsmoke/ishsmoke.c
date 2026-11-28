@@ -134,6 +134,7 @@ int main(int argc, char **argv) {
         }
     }
     const char *mode = modebuf;
+    unsigned wd_sec = 120;   /* 看门狗秒数，下面按模式覆盖 */
 
     printf("ishsmoke v2: rootfs=%s mode=%s tty=%d bt=%d\n", root, mode, use_tty, HAVE_BT);
 
@@ -186,6 +187,30 @@ int main(int argc, char **argv) {
         "ls -l /usr/bin/gcc /usr/bin/cc 2>&1 | head -3",
         NULL
     };
+    /* 装 LLVM 系工具链（Alpine 的包名是 clang17/lld 这套，clang 名字搜不到） */
+    static const char *av_clang_install[] = {
+        "/bin/sh", "-c",
+        "echo '--- apk add clang17 ---'; "
+        "apk add --no-cache clang17 clang17-libs clang17-headers lld lld-libs llvm17-libs "
+        "libstdc++ libgcc file 2>&1 | tail -8; "
+        "echo '--- verify ---'; "
+        "ls -l /usr/bin/clang /usr/bin/ld64.lld 2>&1 | head -4; "
+        "(clang --version 2>&1 | head -2) || echo 'no clang'",
+        NULL
+    };
+    /* LLVM 能跑吗？能不能直接产 Mach-O 目标文件？ */
+    static const char *av_clang_probe[] = {
+        "/bin/sh", "-c",
+        "mkdir -p /tmp/h && printf 'int main(void){return 0;}\n' > /tmp/h/t.c; "
+        "echo '--- clang ---'; (clang --version 2>&1 | head -3) || echo 'no clang'; "
+        "echo '--- ld64.lld ---'; (ls -l /usr/bin/ld64.lld 2>&1; ld64.lld --version 2>&1 | head -2) || echo 'no ld64.lld'; "
+        "echo '--- ELF object ---'; (clang -c /tmp/h/t.c -o /tmp/h/t.o && file /tmp/h/t.o) || echo 'ELF-OBJ-FAIL'; "
+        "echo '--- darwin object ---'; "
+        "(clang -target arm64-apple-ios16.0 -c /tmp/h/t.c -o /tmp/h/tm.o && file /tmp/h/tm.o && ls -l /tmp/h/tm.o) "
+        "|| echo 'MACHO-OBJ-FAIL'; "
+        "echo '--- gcc cc1 ---'; gcc -print-prog-name=cc1; ls /usr/libexec/gcc 2>&1 | head -3",
+        NULL
+    };
     static const char *av_net_check[] = {
         "/bin/sh", "-c",
         "echo '--- resolv.conf ---'; (cat /etc/resolv.conf 2>&1 | head -4) || echo 'no resolv.conf'; "
@@ -227,6 +252,14 @@ int main(int argc, char **argv) {
         cmd_argv = av_tcc_hello;
     } else if (!strcmp(mode, "apk-install")) {
         cmd_argv = av_apk_install;
+        wd_sec = 600;
+        timeout_ms = 540000;
+    } else if (!strcmp(mode, "clang-install")) {
+        cmd_argv = av_clang_install;
+        wd_sec = 900;
+        timeout_ms = 840000;
+    } else if (!strcmp(mode, "clang-probe")) {
+        cmd_argv = av_clang_probe;
     } else if (!strcmp(mode, "net-check")) {
         cmd_argv = av_net_check;
         timeout_ms = 40000;
@@ -237,12 +270,7 @@ int main(int argc, char **argv) {
         cmd_argv = av_sh;
     }
 
-    /* 每个模式的硬上限不一样：apk 装包要几分钟，普通命令几十秒足够 */
-    unsigned wd_sec = 120;
-    if (!strcmp(mode, "apk-install")) {
-        wd_sec = 600;
-        timeout_ms = 540000;
-    }
+    /* 每个模式的硬上限不一样：装包要几分钟，普通命令几十秒足够 */
     printf("WATCHDOG %us\n", wd_sec);
     alarm(wd_sec);
 
