@@ -118,7 +118,6 @@ int main(int argc, char **argv) {
     signal(SIGBUS, on_crash);
     signal(SIGFPE, on_crash);
     signal(SIGALRM, on_alarm);
-    alarm(120);   /* 单模式硬上限：超了直接退，别拖死 CI */
 
     const char *root = (argc > 1) ? argv[1] : "fs";
     const char *raw = (argc > 2) ? argv[2] : "oneshot-sh";
@@ -178,6 +177,15 @@ int main(int argc, char **argv) {
         "echo '--- run ---'; /tmp/h/a || echo RUN-FAIL",
         NULL
     };
+    /* guest 其实有网（apk update 实测通），所以包直接在 guest 里装 */
+    static const char *av_apk_install[] = {
+        "/bin/sh", "-c",
+        "echo '--- apk add ---'; "
+        "apk add --no-cache gcc musl-dev make binutils 2>&1 | tail -12; "
+        "echo '--- verify ---'; (gcc --version 2>&1 | head -1) || echo 'still no gcc'; "
+        "ls -l /usr/bin/gcc /usr/bin/cc 2>&1 | head -3",
+        NULL
+    };
     static const char *av_net_check[] = {
         "/bin/sh", "-c",
         "echo '--- resolv.conf ---'; (cat /etc/resolv.conf 2>&1 | head -4) || echo 'no resolv.conf'; "
@@ -217,6 +225,8 @@ int main(int argc, char **argv) {
         timeout_ms = 90000;
     } else if (!strcmp(mode, "tcc-hello")) {
         cmd_argv = av_tcc_hello;
+    } else if (!strcmp(mode, "apk-install")) {
+        cmd_argv = av_apk_install;
     } else if (!strcmp(mode, "net-check")) {
         cmd_argv = av_net_check;
         timeout_ms = 40000;
@@ -226,6 +236,15 @@ int main(int argc, char **argv) {
     } else if (!strcmp(mode, "oneshot-sh")) {
         cmd_argv = av_sh;
     }
+
+    /* 每个模式的硬上限不一样：apk 装包要几分钟，普通命令几十秒足够 */
+    unsigned wd_sec = 120;
+    if (!strcmp(mode, "apk-install")) {
+        wd_sec = 600;
+        timeout_ms = 540000;
+    }
+    printf("WATCHDOG %us\n", wd_sec);
+    alarm(wd_sec);
 
     int is_stream = !strcmp(mode, "stream-sh");
 
