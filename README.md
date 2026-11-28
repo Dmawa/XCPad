@@ -152,34 +152,15 @@ uicache -p /var/jb/Applications/XCPad.app
   会一直 `No such file`，v0.15 起自己扫真实根，启动就把探测结果打在调试区第一屏。
   细节见 `docs/越狱实测-技术要点.md` 附录 B。
 
-### A4.5 一条命令装编译引擎（沙盒版 App 也能编译）
+### A4.5 安装与守护进程（不提供 deb，不自动装包）
 
-实测已经定死（诊断 v0.18-probe2）：沙盒 App 能 `dlopen` 包内 dylib，但 `posix_spawn` 包内二进制 `errno=1 (Operation not permitted)`。**“把 clang 全塞进 IPA”这条路走不通**，编译必须落在沙盒外。
+实测已定死：沙盒 App 能 `dlopen` 包内 dylib，但 `posix_spawn` 包内二进制 `errno=1`，
+“把 clang 全塞进 IPA”走不通，编译必须由沙盒外的 `xcpd` 做。
 
-`XCPad-engine-0.19.deb` 把这件事做成一个包（里面连 `tools/` 和 `templates/` 一起装，空机装完就能建项目编译）：
+**发布物只有 IPA**（TrollStore 装，不碰系统分区）。守护进程需要安装时，看
+`docs/守护进程-手工部署.md`：三条命令、可自检、可回滚，**没有 deb、没有自动脚本、不动包管理器**。
 
-```sh
-dpkg -i /var/mobile/Documents/XCPad-engine-0.19.deb
-```
-
-**每一件东西都放在“重越狱也不丢”的位置**（这套布局经实机重启验证）：
-
-| 内容 | 落点 | 为什么能活 |
-|---|---|---|
-| `tools/` `templates/` | `/var/mobile/XCPad/`（data 分区） | 不在 jbroot，重越狱/重启都不动 |
-| `com.fujiang.xcpd.plist` | `/Library/LaunchDaemons/`（真实系统分区） | 不在 jbroot |
-| 解释器路径 | plist 写 `/var/jb/usr/bin/python3` | `/var/jb` 链接每次重越狱会被重建指向新 jbroot，永远有效 |
-| 项目 | `/var/mobile/XCPad/<名字>/` | 同 data 分区 |
-
-装完 `RunAtLoad` + `KeepAlive` 常驻，App 点「构建」走 `127.0.0.1:8231`。自检：
-
-```sh
-launchctl print system/com.fujiang.xcpd | grep -E 'state|pid'
-tail -30 /var/mobile/XCPad/xcpd.err
-/var/jb/usr/bin/python3 -c "import json,urllib.request;print(json.load(urllib.request.urlopen('http://127.0.0.1:8231/api/status'))['routes'])"
-```
-
-`route A ready = True` 就是成功。SDK 设备自带（`<jbroot>/usr/share/SDKs/iPhoneOS.sdk`），不需要下；只有真缺了才跑 `sh /var/mobile/XCPad/fetch-sdk.sh`。
+不想动系统也能用：App 照常当编辑器，只是点「构建」会提示守护进程不在。
 
 ### A3.6 沙盒为什么拦三层，以及 v0.18 在测什么
 

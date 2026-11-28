@@ -172,60 +172,12 @@ jobs:
           done
           echo "✓ 两个 IPA 结构都 OK"
 
-      - name: 打 deb（无沙盒形态：装完 App 自己就能编译，不用守护进程）
-        run: |
-          set -euxo pipefail
-          rm -rf stage-deb build/XCPad-root.deb
-          mkdir -p stage-deb/Applications
-          cp -R build/root/XCPad.app stage-deb/Applications/
-          python3 tools/mkdeb.py stage-deb build/XCPad-root.deb com.fujiang.xcpad 0.17 iphoneos-arm64
-          python3 - <<'PY'
-          d = open("build/XCPad-root.deb", "rb").read()
-          assert d.startswith(b"!<arch>\n"), "不是 ar 格式，dpkg 不认"
-          assert b"control.tar.gz" in d and b"data.tar.gz" in d, "缺 control/data"
-          assert b"Applications/XCPad.app/Info.plist" not in d  # data 是压缩的，这条只做存在性提示
-          print("deb OK %d B" % len(d))
-          PY
-          ls -lh build/XCPad-root.deb
-          shasum -a 256 build/XCPad-root.deb
-
-      - name: 打编译引擎 deb（xcpd 守护进程：沙盒版 App 靠它编译）
-        run: |
-          set -euxo pipefail
-          python3 install/engine/build.py build/XCPad-engine.deb
-          python3 - <<'PY'
-          import gzip, io, tarfile
-          b = open("build/XCPad-engine.deb", "rb").read()
-          assert b.startswith(b"!<arch>\n"), "不是 ar 格式"
-          assert b"control.tar.gz" in b and b"data.tar.gz" in b, "缺 control/data"
-          # 解开 control.tar.gz 确认 postinst 真的在里面且可执行
-          off, found = 8, None
-          while off + 60 <= len(b):
-              hdr = b[off:off+60]
-              name = hdr[0:16].decode().strip()
-              size = int(hdr[48:58].decode().strip())
-              data = b[off+60:off+60+size]
-              if name.startswith("control"):
-                  found = data
-              off += 60 + size + (size % 2)
-          assert found, "control.tar.gz 没解出来"
-          tf = tarfile.open(fileobj=io.BytesIO(gzip.decompress(found)))
-          names = {m.name: m for m in tf.getmembers()}
-          assert "./postinst" in names, "缺 postinst"
-          assert names["./postinst"].mode & 0o100, "postinst 没可执行位"
-          print("✓ engine deb %d B, postinst %d B" % (len(b), names["./postinst"].size))
-          PY
-          ls -lh build/XCPad-engine.deb
-          shasum -a 256 build/XCPad-engine.deb
-
-      - name: 上传 IPA + deb
+      - name: 上传 IPA（只发 IPA，不发 deb：不往用户环境里装包）
         uses: actions/upload-artifact@v4
         with:
           name: XCPad-ipa
           path: |
             XCPad-root.ipa
             XCPad-sandbox.ipa
-            build/XCPad-root.deb
-            build/XCPad-engine.deb
           if-no-files-found: error
           retention-days: 30

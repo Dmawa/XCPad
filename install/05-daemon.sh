@@ -1,99 +1,106 @@
-#!/usr/bin/env sh
+#!/bin/sh
 # ---------------------------------------------------------------------------
-# 05-daemon.sh —— 把 xcpd 装成开机常驻（报告里的"形态 C"）
+# 05-daemon.sh —— 守护进程的状态检查与（可选）手动部署
 #
-# 为什么需要它：TrollStore 装的 App 带 app-sandbox，exec 一律被拒（报告 §4.4），
-# 编译只能由守护进程做。手动 xcp-serve start 重启就没了，这个脚本交给 launchd。
+#   默认行为：什么都不改，只检查并打印建议（dry-run）
+#   要真动手必须显式加 --yes
 #
-# roothide 注意：/var/jb 是"虚拟路径"，真实根叫 jbroot（随机名，
-# 在 /var/containers/Bundle/Application/.jbroot-xxxx）。launchd 活在真实根世界，
-# 所以 ProgramArguments 里第一个路径必须是物理路径，而交给 python 的路径
-# 保持 jbroot 语义（python3 自己带 vroot 映射）。
+#   sh install/05-daemon.sh            # 只检查
+#   sh install/05-daemon.sh --yes      # 部署/更新（tools 放 data 分区，plist 放真实 /Library）
+#   sh install/05-daemon.sh --off      # 只停服务，不删文件
+#   sh install/05-daemon.sh --clean    # 停服务 + 删 plist + 删 data 分区里的 tools/templates
 #
-# 用法：sh install/05-daemon.sh          装/更新并立刻启动
-#       sh install/05-daemon.sh --check  只看状态
-#       sh install/05-daemon.sh --off    卸掉守护
+# 为什么默认 dry-run：这个脚本会碰系统分区，不该"一跑就改"。手册见
+# docs/守护进程-手工部署.md（那份也是纯手工命令，没有自动执行）。
 # ---------------------------------------------------------------------------
-set -e
+set +e
 
 LABEL=com.fujiang.xcpd
-ROOTDIR=/var/mobile/XCPad          # jbroot 语义（python 眼里的路径）
-DAEMON=/opt/xcpad/tools/xcpd.py    # jbroot 语义
-PORT=8231
+REAL=/var/mobile/XCPad
+RB=""
+[ -d /rootfs/Library ] && RB=/rootfs
+PLIST="$RB/Library/LaunchDaemons/$LABEL.plist"
 
-# ---- 1. 找真实越狱根 -------------------------------------------------------
-PHYS=""
-if command -v jbroot >/dev/null 2>&1; then
-    PHYS=$(jbroot /var/jb 2>/dev/null || jbroot / 2>/dev/null || true)
-fi
-if [ -z "$PHYS" ] || [ ! -d "$PHYS/usr/bin" ]; then
-    for d in /rootfs/var/containers/Bundle/Application/.jbroot-* \
-             /rootfs/private/var/containers/Bundle/Application/.jbroot-*; do
-        if [ -d "$d/basebin" ]; then PHYS=${d#/rootfs}; break; fi
-    done
-fi
-if [ -z "$PHYS" ] || [ ! -d "$PHYS" ]; then
-    if [ -d /var/jb/basebin ]; then PHYS=/var/jb; fi   # rootless 兜底
-fi
-if [ -z "$PHYS" ]; then
-    echo "✗ 找不到越狱根（jbroot）。先确认越狱起没起：jbroot /"
-    exit 1
-fi
-echo "== 越狱根 $PHYS"
+PY=/var/jb/usr/bin/python3
+[ -x "$PY" ] || PY="$RB/var/jb/usr/bin/python3"
+LC=/var/jb/usr/bin/launchctl
+[ -x "$LC" ] || LC="$RB/var/jb/usr/bin/launchctl"
+[ -x "$LC" ] || LC=$(command -v launchctl)
 
-PY="$PHYS/usr/bin/python3"
-[ -x "$PY" ] || PY="$PHYS/usr/bin/python"
-PLIST="$PHYS/Library/LaunchDaemons/$LABEL.plist"
-LOG="$PHYS/var/mobile/XCPad/xcpd.log"
-ERR="$PHYS/var/mobile/XCPad/xcpd.err"
-
-# 用 python3 探一下 HTTP（世界 J 里 python 自己就是 vroot 程序，用它最准）
-api() {
-    "$PY" - "$@" <<'PY_EOF' 2>/dev/null || true
-import json, sys, urllib.request
-path = sys.argv[1] if len(sys.argv) > 1 else "/api/status"
+probe() {
+    [ -x "$PY" ] || { echo "  api   : ✗ 没有 python3，跳过"; return; }
+    "$PY" - <<'PY_EOF'
+import json, urllib.request
 try:
-    d = json.load(urllib.request.urlopen("http://127.0.0.1:%d%s" % (8231, path), timeout=3))
-    print(path, "->", json.dumps(d, ensure_ascii=False)[:700])
+    d = json.load(urllib.request.urlopen("http://127.0.0.1:8231/api/status", timeout=4))
+    r = d.get("routes") or {}
+    print("  api   : ✓ clang=%s  sdk=%s  routeA=%s"
+          % (d.get("clang"), d.get("sdk"), (r.get("a") or {}).get("ready")))
 except Exception as e:
-    print(path, "-> 连不上:", e)
+    print("  api   : ✗ 连不上（%s）" % e)
 PY_EOF
 }
 
-if [ "$1" = "--check" ]; then
-    echo "== 守护状态自检"
-    echo "python  : $PY $([ -x "$PY" ] && echo 在 || echo '✗ 不在')"
-    echo "xcpd.py : $PHYS$DAEMON $([ -f "$PHYS$DAEMON" ] && echo 在 || echo '✗ 不在')"
-    echo "plist   : $PLIST $([ -f "$PLIST" ] && echo 在 || echo '✗ 不在')"
-    launchctl print system/$LABEL 2>/dev/null | head -14 || echo "launchctl 没有 $LABEL"
-    echo "xcpd 进程数: $(ps -A 2>/dev/null | grep -c xcpd.py || true)"
-    api /api/status
-    api /api/diag
-    exit 0
-fi
+status() {
+    echo "== 当前状态（只读）"
+    echo "  工具链: clang=$([ -x /var/jb/usr/bin/clang ] && echo 在 || echo 缺)" \
+         "ldid=$([ -x /var/jb/usr/bin/ldid ] && echo 在 || echo 缺)" \
+         "python3=$([ -x "$PY" ] && echo 在 || echo 缺)"
+    echo "  plist : $PLIST $([ -f "$PLIST" ] && echo 在 || echo '不在')"
+    echo "  tools : $REAL/tools $([ -d "$REAL/tools" ] && echo 在 || echo '不在')"
+    echo "  state : $("$LC" print system/$LABEL 2>/dev/null | awk -F'= ' '/state =/{print $2; exit}')"
+    probe
+}
 
-if [ "$1" = "--off" ]; then
-    launchctl bootout system/$LABEL 2>/dev/null || true
-    launchctl unload -w "$PLIST" 2>/dev/null || true
-    rm -f "$PLIST"
-    echo "✓ 已卸掉 $LABEL"
-    exit 0
-fi
+case "$1" in
+    --off)
+        echo "== 停服务（不删文件）"
+        "$LC" bootout system/$LABEL 2>/dev/null && echo "✓ 已 bootout" || echo "  本来就没在跑"
+        exit 0
+        ;;
+    --clean)
+        echo "== 回滚：停服务 + 删 plist + 删 data 分区 tools/templates"
+        "$LC" bootout system/$LABEL 2>/dev/null
+        rm -f "$PLIST"
+        rm -rf "$REAL/tools" "$REAL/templates"
+        echo "✓ 已回滚（App 仍可当编辑器）"
+        exit 0
+        ;;
+    --yes)
+        ;;
+    "")
+        status
+        echo
+        echo "以上只是检查，什么都没改。要真部署：sh install/05-daemon.sh --yes"
+        echo "细节与回滚：docs/守护进程-手工部署.md"
+        exit 0
+        ;;
+    *)
+        echo "用法: sh install/05-daemon.sh [--yes|--off|--clean]"
+        exit 1
+        ;;
+esac
 
-if [ ! -x "$PY" ]; then
-    echo "✗ 没 python3（$PY）。先装：apt install python3"
+# ---- 从这里开始才会改东西（--yes）-----------------------------------------
+echo "== 部署（--yes）"
+APP=$(ls -d /var/containers/Bundle/Application/*/XCPad.app 2>/dev/null | head -1)
+SRC=""
+for d in "$REAL" "$APP" /var/jb/opt/xcpad; do
+    [ -f "$d/tools/xcpd.py" ] && SRC=$d && break
+done
+if [ -z "$SRC" ]; then
+    echo "✗ 找不到 tools/xcpd.py（App 要装过，或已 rsync 到 $REAL）"
     exit 1
 fi
-if [ ! -f "$PHYS$DAEMON" ]; then
-    echo "✗ 缺 $PHYS$DAEMON —— 先跑 sh install/04-runtime.sh"
-    exit 1
+if [ "$SRC" != "$REAL" ]; then
+    mkdir -p "$REAL"
+    cp -R "$SRC/tools" "$SRC/templates" "$REAL/" 2>/dev/null
+    echo "  已复制 tools/templates ← $SRC"
 fi
+chmod -R 0755 "$REAL/tools" 2>/dev/null
 
-# 日志目录要在真实根世界建（launchd 往真实路径写）
-mkdir -p "/rootfs$PHYS/var/mobile/XCPad" 2>/dev/null || mkdir -p "$PHYS/var/mobile/XCPad" 2>/dev/null || true
-mkdir -p "$PHYS/Library/LaunchDaemons"
-
-cat > "$PLIST" <<PLIST_EOF
+mkdir -p "$RB/Library/LaunchDaemons" 2>/dev/null
+cat >"$PLIST" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -102,74 +109,33 @@ cat > "$PLIST" <<PLIST_EOF
 	<string>$LABEL</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>$PY</string>
-		<string>$DAEMON</string>
+		<string>/var/jb/usr/bin/python3</string>
+		<string>$REAL/tools/xcpd.py</string>
 		<string>--root</string>
-		<string>$ROOTDIR</string>
-		<string>--port</string>
-		<string>$PORT</string>
+		<string>$REAL</string>
 	</array>
-	<key>UserName</key>
-	<string>mobile</string>
-	<key>GroupName</key>
-	<string>mobile</string>
-	<key>EnvironmentVariables</key>
-	<dict>
-		<key>JBROOT</key>
-		<string>$PHYS</string>
-		<key>PATH</key>
-		<string>$PHYS/usr/bin:$PHYS/basebin:$PHYS/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-		<key>HOME</key>
-		<string>$PHYS/var/mobile</string>
-	</dict>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
 	<key>ThrottleInterval</key>
 	<integer>5</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/var/jb/usr/bin:/var/jb/basebin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
 	<key>StandardOutPath</key>
-	<string>$LOG</string>
+	<string>$REAL/xcpd.log</string>
 	<key>StandardErrorPath</key>
-	<string>$ERR</string>
+	<string>$REAL/xcpd.err</string>
 </dict>
 </plist>
 PLIST_EOF
+chmod 0644 "$PLIST" 2>/dev/null
+echo "  已写 $PLIST"
 
-chmod 0644 "$PLIST" 2>/dev/null || true
-chown 0:0 "$PLIST" 2>/dev/null || true
-
-echo "== 写入 $PLIST"
-launchctl bootout system/$LABEL 2>/dev/null || true
-launchctl unload -w "$PLIST" 2>/dev/null || true
-
-if launchctl bootstrap system "$PLIST" 2>/dev/null; then
-    echo "✓ launchctl bootstrap system 成功"
-else
-    echo "   bootstrap 不通，退回 load -w"
-    launchctl load -w "$PLIST" 2>/dev/null || launchctl bootstrap system "$PLIST" 2>/dev/null || {
-        echo "✗ launchctl 两种写法都没成"
-        echo "  手动试：launchctl load -w $PLIST"
-        echo "  或者先跑：xcp-serve start（本次开机有效）"
-        exit 1; }
-fi
-
-echo "== 等它起来"
+"$LC" bootout system/$LABEL 2>/dev/null
+"$LC" bootstrap system "$PLIST" 2>/dev/null || "$LC" load -w "$PLIST" 2>/dev/null
 sleep 2
-if "$PY" - <<'PY_EOF'
-import json, sys, urllib.request
-try:
-    d = json.load(urllib.request.urlopen("http://127.0.0.1:8231/api/status", timeout=4))
-except Exception as e:
-    print("✗ 连不上 127.0.0.1:8231：%s" % e)
-    sys.exit(1)
-print("✓ xcpd 在跑  clang=%s  sdk=%s  jailbreak=%s"
-      % (d.get("clang") or "?", d.get("sdk") or "?", d.get("jailbreak") or "?"))
-PY_EOF
-then
-    echo
-    echo "以后 App（哪怕是 TrollStore 装的沙盒形态）点「构建」会自动走守护进程。"
-else
-    echo "  起不来就看日志：tail -30 $ERR"
-    exit 1
-fi
+status
