@@ -108,6 +108,44 @@ static void show(const char *tag, const uint8_t *buf, size_t len) {
     fflush(stdout);
 }
 
+/* 跑一段脚本，打印 stdout/stderr 与计时，返回 0 表示正常退出。 */
+static int run_script(ish_embed_instance_t *inst, const char *script,
+                      const char *label, uint32_t timeout_ms) {
+    ish_embed_spawn_opts_t sp;
+    memset(&sp, 0, sizeof sp);
+    static const char *av[3];
+    av[0] = "/bin/sh";
+    av[1] = "-c";
+    av[2] = script;
+    sp.argv = av;
+    sp.cwd = "/";
+    sp.allocate_tty = 0;
+    sp.merge_stderr_into_stdout = 1;
+    sp.timeout_ms = timeout_ms;
+
+    ish_embed_oneshot_result_t res;
+    memset(&res, 0, sizeof res);
+    double t0 = now_ms();
+    int rc = ish_embed_run_oneshot(inst, &sp, &res);
+    double dt = now_ms() - t0;
+    if (rc != ISH_OK) {
+        printf("[%s] CALL-FAIL rc=%d (%s)\n", label, rc, ish_embed_strerror(rc));
+        return rc;
+    }
+    printf("[%s] exit=%d signal=%d timeout=%d time_ms=%.0f\n",
+           label, res.exit_code, res.signal, res.timed_out, dt);
+    show(label, res.stdout_buf, res.stdout_len);
+    show(label, res.stderr_buf, res.stderr_len);
+    int ok = (res.exit_code == 0 && res.signal == 0);
+    if (res.stdout_buf) {
+        ish_embed_free(res.stdout_buf);
+    }
+    if (res.stderr_buf) {
+        ish_embed_free(res.stderr_buf);
+    }
+    return ok ? 0 : (res.exit_code ? res.exit_code : 1);
+}
+
 /* 把宿主文件灌进 guest：spawn 一个 cat > path 的会话，靠 session_write 推字节。
  * App 侧下完 SDK 要送进 guest 也是同一条路——ish_embed 没有挂载点，只有 stdin。 */
 static int push_file(ish_embed_instance_t *inst, const char *host_path, const char *guest_cmd) {
@@ -443,6 +481,63 @@ int main(int argc, char **argv) {
     double tm_boot1 = now_ms();
     printf("BOOT-OK\n");
     printf("TIME boot_ms=%.0f\n", tm_boot1 - tm_boot0);
+
+    /* 打包用：把工具链装进 fakefs，产出「已预置」的 rootfs 直接塞进 IPA
+     （照参考包 TheosLab 的做法：运行时不再装任何东西） */
+    if (!strcmp(mode, "provision")) {
+        const char *sdk_path = (argc > 3) ? argv[3] : NULL;
+        const char *ldid_path = (argc > 4) ? argv[4] : NULL;
+        printf("PROVISION sdk=%s ldid=%s\n", sdk_path ? sdk_path : "(null)",
+               ldid_path ? ldid_path : "(null)");
+        if (!sdk_path || !ldid_path) {
+            printf("MFMT|mode=%s|tty=0|rc=-1|exit=-1|sig=0|to=1|ok=0\n", mode);
+            ish_embed_shutdown(inst, 1000);
+            return 13;
+        }
+
+        int bad = 0;
+        bad |= run_script(inst,
+            "apk add --no-cache clang17 clang17-libs clang17-headers lld lld-libs "
+            "llvm17-libs make binutils zip xz 2>&1 | tail -8",
+            "apk", 600000);
+        if (bad == 0) {
+            push_file(inst, sdk_path, "cat > /tmp/sdk.tar.xz");
+            push_file(inst, ldid_path, "cat > /tmp/ldid");
+            bad |= run_script(inst,
+                "set -e; "
+                "mkdir -p /opt/sdk /opt/xcpad/bin /usr/local/bin; "
+                "tar -xJf /tmp/sdk.tar.xz -C /opt/sdk; "
+                "ls -d /opt/sdk/*.sdk; "
+                "cp -f /tmp/ldid /usr/local/bin/ldid; chmod 755 /usr/local/bin/ldid; "
+                "printf '#!/bin/sh\\nexec /usr/lib/llvm17/bin/clang -fuse-ld=lld "
+                "--ld-path=/usr/bin/ld64.lld \"$@\"\\n' > /opt/xcpad/bin/clang; "
+                "chmod 755 /opt/xcpad/bin/clang; "
+                "cp -f /opt/xcpad/bin/clang /opt/xcpad/bin/clang++; "
+                "touch /opt/.xcpad-ready; "
+                "echo PROVISION-OK; "
+                "/opt/xcpad/bin/clang --version | head -2",
+                "finalize", 600000);
+        }
+        ish_embed_shutdown(inst, 3000);
+        printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
+               mode, bad, bad ? 1 : 0, bad ? 0 : 1);
+        printf(bad ? "SMOKE-FAIL\n" : "SMOKE-PASS\n");
+        return bad ? 12 : 0;
+    }
+
+    /* 校验预置结果（打包时用；顺便让 sqlite 干净地关一次，WAL 会并回主库） */
+    if (!strcmp(mode, "check-provision")) {
+        int rc2 = run_script(inst,
+            "ls -l /opt/.xcpad-ready /opt/xcpad/bin/clang /usr/local/bin/ldid; "
+            "/opt/xcpad/bin/clang --version 2>&1 | head -2; "
+            "ls -d /opt/sdk/*.sdk",
+            "check", 180000);
+        ish_embed_shutdown(inst, 2000);
+        printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
+               mode, rc2, rc2 ? 1 : 0, rc2 ? 0 : 1);
+        printf(rc2 ? "SMOKE-FAIL\n" : "SMOKE-PASS\n");
+        return rc2 ? 12 : 0;
+    }
 
     /* 专用通道：宿主把 SDK + ldid 推进 guest（App 侧走的是同一条路） */
     if (!strcmp(mode, "ios-install-host")) {

@@ -48,6 +48,54 @@ jobs:
           ls -l /tmp/ish/libIshKernel.xcframework/ios-arm64/libIshKernel.a
           du -sh /tmp/rootfs/fs
 
+      - name: 下 iOS SDK 存根与 ldid（要塞进 fakefs）
+        run: |
+          set -euxo pipefail
+          curl -sSL --max-time 300 -o /tmp/iPhoneOS16.5.sdk.tar.xz \
+            https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz
+          curl -sSL --max-time 300 -o /tmp/ldid_linux_aarch64 \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_aarch64
+          ls -l /tmp/iPhoneOS16.5.sdk.tar.xz /tmp/ldid_linux_aarch64
+
+      - name: 编预置探针（模拟器切片）
+        run: |
+          set -euxo pipefail
+          SIMSDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          XC=/tmp/ish/libIshKernel.xcframework
+          clang -target arm64-apple-ios16.0-simulator -isysroot "$SIMSDK" -O1 -g \
+                -I tools/ishsmoke tools/ishsmoke/ishsmoke.c \
+                "$XC/ios-arm64-simulator/libIshKernel.a" \
+                -lsqlite3 -lz -o /tmp/ishsmoke
+          codesign -s - -f /tmp/ishsmoke || true
+
+      - name: 在模拟器里把工具链装进 fakefs（照参考包：运行时不再装任何东西）
+        run: |
+          set -euxo pipefail
+          DEV=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          for k,v in d.items():
+              for x in v:
+                  if 'iPhone' in x['name']:
+                      print(x['udid']); raise SystemExit
+          raise SystemExit('没有可用的 iPhone 模拟器')
+          ")
+          xcrun simctl boot "$DEV" 2>/dev/null || true
+          xcrun simctl bootstatus "$DEV" -b
+          : > /tmp/provision.log
+          perl -e 'alarm shift; exec @ARGV' 1500 \
+            xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision \
+            /tmp/iPhoneOS16.5.sdk.tar.xz /tmp/ldid_linux_aarch64 2>&1 | tee -a /tmp/provision.log
+          grep -q 'PROVISION-OK' /tmp/provision.log || { echo "✗ 预置没跑到 PROVISION-OK"; tail -40 /tmp/provision.log; exit 1; }
+          # 再干净启一次：sqlite 正常关闭会把 WAL 并回主库，之后删掉 -wal/-shm 才安全
+          perl -e 'alarm shift; exec @ARGV' 300 \
+            xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs check-provision 2>&1 | tee -a /tmp/provision.log
+          grep -q 'SMOKE-PASS' /tmp/provision.log || { echo "✗ 预置校验没过"; tail -30 /tmp/provision.log; exit 1; }
+          rm -f /tmp/rootfs/fs/meta.db-shm /tmp/rootfs/fs/meta.db-wal
+          test -f /tmp/rootfs/fs/meta.db
+          du -sh /tmp/rootfs/fs
+          ls -l /tmp/rootfs/fs/meta.db
+
       - name: 编译（真机 arm64，iOS 16.0 起；带上路线 B 的 iSH 内核）
         run: |
           set -euxo pipefail
