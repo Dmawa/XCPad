@@ -86,7 +86,7 @@ jobs:
           # @tty 暂不进矩阵：allocate_tty=1 的 run_oneshot 会挂在 pty 上（已确认），
           # 探针自带 alarm(120) 兜底，取消注释即可单独复核
           # apk-install 必须排在最前：它在同一个 fakefs 里装 gcc，后面的 gcc-hello 才能编
-          MODES="clang-install ios-install-host ios-build"
+          MODES="clang-install ios-install-host ios-build ios-bench"
           set +e
           : > /tmp/smoke.log
           for mode in $MODES; do

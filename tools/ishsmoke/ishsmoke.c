@@ -325,6 +325,26 @@ int main(int argc, char **argv) {
         "sha256sum /tmp/h/hello 2>&1",
         NULL
     };
+    /* 干净计时：一套能跑通的命令，量「编一个 iOS 可执行要多久」 */
+    static const char *av_ios_bench[] = {
+        "/bin/sh", "-c",
+        "mkdir -p /tmp/h; "
+        "printf '#include <stdio.h>\nint main(void){puts(\"IOS-HELLO\");return 0;}\n' > /tmp/h/hello.c; "
+        "C=/usr/lib/llvm17/bin/clang; "
+        "FLAGS='-target arm64-apple-ios16.0 -isysroot /opt/sdk/iPhoneOS16.5.sdk "
+        "-mlinker-version=820 --ld-path=/usr/bin/ld64.lld -O0'; "
+        "echo '--- 小文件 (3 行) ---'; "
+        "time $C $FLAGS /tmp/h/hello.c -o /tmp/h/hello; "
+        "file /tmp/h/hello; /opt/ldid -S /tmp/h/hello && echo SIGN-OK; "
+        "echo '--- 大文件 (200 个函数) ---'; "
+        ": > /tmp/h/big.c; i=0; "
+        "while [ $i -lt 200 ]; do echo \"int f$i(int x){return x*$i+1;}\" >> /tmp/h/big.c; i=$((i+1)); done; "
+        "echo 'int main(void){return f0(1);}' >> /tmp/h/big.c; "
+        "wc -l /tmp/h/big.c; "
+        "time $C $FLAGS /tmp/h/big.c -o /tmp/h/big; "
+        "ls -l /tmp/h/big; file /tmp/h/big",
+        NULL
+    };
     static const char *av_net_check[] = {
         "/bin/sh", "-c",
         "echo '--- resolv.conf ---'; (cat /etc/resolv.conf 2>&1 | head -4) || echo 'no resolv.conf'; "
@@ -378,6 +398,10 @@ int main(int argc, char **argv) {
         cmd_argv = av_ios_install;
         wd_sec = 900;
         timeout_ms = 840000;
+    } else if (!strcmp(mode, "ios-bench")) {
+        cmd_argv = av_ios_bench;
+        wd_sec = 600;
+        timeout_ms = 540000;
     } else if (!strcmp(mode, "ios-build")) {
         cmd_argv = av_ios_build;
         wd_sec = 600;
