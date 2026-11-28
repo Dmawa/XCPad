@@ -152,12 +152,30 @@ jobs:
           done
           echo "✓ 两个 IPA 结构都 OK"
 
-      - name: 上传 IPA
+      - name: 打 deb（无沙盒形态：装完 App 自己就能编译，不用守护进程）
+        run: |
+          set -euxo pipefail
+          rm -rf stage-deb build/XCPad-root.deb
+          mkdir -p stage-deb/Applications
+          cp -R build/root/XCPad.app stage-deb/Applications/
+          python3 tools/mkdeb.py stage-deb build/XCPad-root.deb com.fujiang.xcpad 0.17 iphoneos-arm64
+          python3 - <<'PY'
+          d = open("build/XCPad-root.deb", "rb").read()
+          assert d.startswith(b"!<arch>\n"), "不是 ar 格式，dpkg 不认"
+          assert b"control.tar.gz" in d and b"data.tar.gz" in d, "缺 control/data"
+          assert b"Applications/XCPad.app/Info.plist" not in d  # data 是压缩的，这条只做存在性提示
+          print("deb OK %d B" % len(d))
+          PY
+          ls -lh build/XCPad-root.deb
+          shasum -a 256 build/XCPad-root.deb
+
+      - name: 上传 IPA + deb
         uses: actions/upload-artifact@v4
         with:
           name: XCPad-ipa
           path: |
             XCPad-root.ipa
             XCPad-sandbox.ipa
+            build/XCPad-root.deb
           if-no-files-found: error
           retention-days: 30
