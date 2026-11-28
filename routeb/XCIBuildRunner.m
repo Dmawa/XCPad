@@ -1,9 +1,10 @@
 #import "XCIBuildRunner.h"
 #import "XCIRouteB.h"
+#import <sys/stat.h>
 #include <unistd.h>
 
-static const NSUInteger kMaxFileBytes = 4u * 1024u * 1024u;   // 单文件上限
-static const NSUInteger kMaxTotalBytes = 24u * 1024u * 1024u; // 一次推送总量上限
+static const unsigned long long kMaxFileBytes = 4ull * 1024 * 1024;    // 单文件上限
+static const unsigned long long kMaxTotalBytes = 24ull * 1024 * 1024;  // 一次推送总量上限
 
 @implementation XCIBuildRunner
 
@@ -27,17 +28,14 @@ static const NSUInteger kMaxTotalBytes = 24u * 1024u * 1024u; // 一次推送总
     }
     NSString *dst = [containerRoot stringByAppendingPathComponent:@"routeb/fs"];
     NSString *meta = [dst stringByAppendingPathComponent:@"meta.db"];
-
     if ([[NSFileManager defaultManager] fileExistsAtPath:meta]) {
-        return dst;   // 已经拷过了
+        return dst;
     }
-
     NSString *src = [bundleRoot stringByAppendingPathComponent:@"routeb/fs"];
     if (![[NSFileManager defaultManager] fileExistsAtPath:src]) {
         if (reason) *reason = @"安装包里没有 routeb/fs（构建时没把 rootfs 塞进包）";
         return nil;
     }
-
     NSError *err = nil;
     [[NSFileManager defaultManager] createDirectoryAtPath:[containerRoot stringByAppendingPathComponent:@"routeb"]
                              withIntermediateDirectories:YES attributes:nil error:&err];
@@ -66,13 +64,11 @@ static const NSUInteger kMaxTotalBytes = 24u * 1024u * 1024u; // 一次推送总
                                [XCIRouteB nameForBootState:b.bootState]];
         return NO;
     }
-
     NSString *why = nil;
     if (![XCIRouteB validateRootfsAtPath:rootfsPath reason:&why]) {
         if (reason) *reason = why ?: @"rootfs 不合格";
         return NO;
     }
-
     __block BOOL ok = NO;
     __block NSString *bootErr = nil;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -81,17 +77,16 @@ static const NSUInteger kMaxTotalBytes = 24u * 1024u * 1024u; // 一次推送总
         bootErr = errorMessage;
         dispatch_semaphore_signal(sem);
     }];
-    // 内核 boot 是秒级的，给足 120 秒；真的卡住就别把 UI 永远挂在这儿
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_SEC)));
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_SEC)));
     if (!ok && reason) {
-        *reason = bootErr.length ? bootErr : @"boot 超时（120s）";
+        *reason = bootErr.length ? bootErr : @"boot 超时（180s）";
     }
     return ok;
 }
 
-#pragma mark - 路径与脚本
+#pragma mark - 小工具
 
-// guest 和宿主用同一个绝对路径，省掉翻译；但要去掉可能出现的双斜杠。
+// guest 和宿主用同一个绝对路径，省掉翻译；顺手把重复斜杠压掉。
 static NSString *XCINormalize(NSString *p) {
     NSString *s = p;
     while ([s rangeOfString:@"//"].location != NSNotFound) {
@@ -105,13 +100,18 @@ static NSString *XCIQuote(NSString *s) {
     return [NSString stringWithFormat:@"'%@'", q];
 }
 
-- (NSArray<NSString *> *)collectFilesUnder:(NSString *)dir totalBytes:(NSUInteger *)total {
-    NSMutableArray<NSString *> *out = [NSMutableArray array];
-    NSUInteger sum = 0;
+// 关键：iOS 上 NSURL.path 会把 /var 解析成 /private/var，
+// 拿它去 guest 里 mkdir 出来的是一棵不同的树，后面的 cd 必然 ENOENT。
+// 所以一律把路径改写成「用户给的 projectDir + 相对路径」。
+- (NSArray<NSDictionary *> *)collectEntriesUnder:(NSString *)projectDir {
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSURL *rootURL = [NSURL fileURLWithPath:dir isDirectory:YES];
+    NSString *canon = [projectDir stringByResolvingSymlinksInPath];
+    unsigned long long sum = 0;
+
+    NSURL *rootURL = [NSURL fileURLWithPath:projectDir isDirectory:YES];
     NSDirectoryEnumerator<NSURL *> *en = [fm enumeratorAtURL:rootURL
-                                  includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLFileSizeKey]
+                                  includingPropertiesForKeys:@[NSURLIsDirectoryKey, NSURLFileSizeKey]
                                                      options:NSDirectoryEnumerationSkipsHiddenFiles
                                                 errorHandler:^BOOL(NSURL *url, NSError *error) {
         return YES;
@@ -120,24 +120,36 @@ static NSString *XCIQuote(NSString *s) {
         NSNumber *isDir = nil;
         [u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:NULL];
         if (isDir.boolValue) {
-            NSString *name = u.lastPathComponent;
-            if ([name isEqualToString:@"build"] || [name isEqualToString:@".git"]) {
+            NSString *n = u.lastPathComponent;
+            if ([n isEqualToString:@"build"] || [n isEqualToString:@".git"]) {
                 [en skipDescendants];
             }
             continue;
         }
-        NSNumber *size = nil;
-        [u getResourceValue:&size forKey:NSURLFileSizeKey error:NULL];
-        if (size.unsignedLongLongValue > kMaxFileBytes) {
+        NSString *hostPath = u.path;
+        NSString *rel = nil;
+        if ([hostPath hasPrefix:canon]) {
+            rel = [hostPath substringFromIndex:canon.length];
+        } else if ([hostPath hasPrefix:projectDir]) {
+            rel = [hostPath substringFromIndex:projectDir.length];
+        }
+        if (rel.length == 0) {
             continue;
         }
-        if (sum + size.unsignedLongLongValue > kMaxTotalBytes) {
+        NSString *guest = XCINormalize([projectDir stringByAppendingString:rel]);
+        NSData *data = [NSData dataWithContentsOfFile:hostPath];
+        if (data.length == 0) {
             continue;
         }
-        sum += size.unsignedLongLongValue;
-        [out addObject:u.path];
+        if (data.length > kMaxFileBytes) {
+            continue;
+        }
+        if (sum + data.length > kMaxTotalBytes) {
+            continue;
+        }
+        sum += data.length;
+        [out addObject:@{@"guest" : guest, @"data" : data, @"host" : hostPath}];
     }
-    if (total) *total = sum;
     return out;
 }
 
@@ -159,44 +171,44 @@ static NSString *XCIQuote(NSString *s) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *guestProj = XCINormalize(projectDir);
 
-        NSUInteger totalBytes = 0;
-        NSArray<NSString *> *files = [self collectFilesUnder:projectDir totalBytes:&totalBytes];
+        NSArray<NSDictionary *> *entries = [self collectEntriesUnder:projectDir];
+        unsigned long long total = 0;
+        for (NSDictionary *e in entries) {
+            total += [e[@"data"] length];
+        }
         emit([NSString stringWithFormat:@"[B] 工程文件 %lu 个 / %.1f KB",
-              (unsigned long)files.count, totalBytes / 1024.0]);
+              (unsigned long)entries.count, total / 1024.0]);
 
         NSMutableString *script = [NSMutableString string];
-        NSMutableSet<NSString *> *dirs = [NSMutableSet set];
-        for (NSString *path in files) {
-            NSString *g = XCINormalize(path);
-            NSString *d = [g stringByDeletingLastPathComponent];
-            if (d.length && ![dirs containsObject:d]) {
+        NSMutableSet<NSString *> *dirs = [NSMutableSet setWithObject:guestProj];
+        for (NSDictionary *e in entries) {
+            NSString *d = [e[@"guest"] stringByDeletingLastPathComponent];
+            if (d.length) {
                 [dirs addObject:d];
             }
         }
-        if (dirs.count) {
-            [script appendString:@"mkdir -p"];
-            for (NSString *d in dirs) {
-                [script appendFormat:@" %@", XCIQuote(d)];
-            }
-            [script appendString:@"\n"];
+        [script appendString:@"mkdir -p"];
+        for (NSString *d in dirs) {
+            [script appendFormat:@" %@", XCIQuote(d)];
         }
-        for (NSString *path in files) {
-            [script appendFormat:@"cat > %@\n", XCIQuote(XCINormalize(path))];
+        [script appendString:@"\n"];
+        // 必须用 head -c：cat 会一直读到 EOF，第一个 cat 就把后面所有文件的内容吞掉。
+        for (NSDictionary *e in entries) {
+            NSUInteger n = [e[@"data"] length];
+            [script appendFormat:@"head -c %lu > %@\n", (unsigned long)n, XCIQuote(e[@"guest"])];
         }
         [script appendFormat:@"cd %@ || exit 127\n", XCIQuote(guestProj)];
         [script appendFormat:@"%@\n", command];
 
-        XCIRouteB *b = [XCIRouteB shared];
         emit([NSString stringWithFormat:@"[B] guest: %@", guestProj]);
 
         __block int finalStatus = -1;
-        __block BOOL exited = NO;
+        XCIRouteB *b = [XCIRouteB shared];
         XCICommandHandle *handle = [b streamCommand:script
                                              onLine:^(NSString *line) {
             emit(line);
         }
                                          completion:^(NSInteger status, int32_t exitCode) {
-            exited = YES;
             if (status == XCIStatusOK) {
                 finalStatus = exitCode;
             } else {
@@ -211,24 +223,18 @@ static NSString *XCIQuote(NSString *s) {
             return;
         }
 
-        // 把脚本 + 每个文件的内容按顺序喂进 stdin
-        NSData *scriptData = [script dataUsingEncoding:NSUTF8StringEncoding];
-        [self feed:scriptData handle:handle];
-        for (NSString *path in files) {
+        [self feed:[script dataUsingEncoding:NSUTF8StringEncoding] handle:handle];
+        for (NSDictionary *e in entries) {
             if (handle.finished) {
                 break;
             }
-            NSData *d = [NSData dataWithContentsOfFile:path];
-            if (d.length == 0) {
-                continue;
-            }
-            [self feed:d handle:handle];
+            [self feed:e[@"data"] handle:handle];
         }
         [handle closeInput];
     });
 }
 
-// 分块写，块之间让一口气，避免把 guest 的管道挤爆（实测大文件一次塞会返回错误）。
+// 分块写，块之间让一口气：一次塞大块会撞管道上限。
 - (void)feed:(NSData *)data handle:(XCICommandHandle *)handle {
     const uint8_t *bytes = data.bytes;
     NSUInteger left = data.length;
@@ -239,7 +245,7 @@ static NSString *XCIQuote(NSString *s) {
         NSData *part = [NSData dataWithBytesNoCopy:(void *)(bytes + off) length:n freeWhenDone:NO];
         NSInteger rc = [handle sendInput:part];
         if (rc != XCIStatusOK) {
-            usleep(20 * 1000);   // 内核还没接上或管道满：等 20ms 再试同一块
+            usleep(20 * 1000);
             continue;
         }
         off += n;
