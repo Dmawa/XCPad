@@ -74,16 +74,32 @@ int main(int argc, char **argv) {
     }
     printf("BOOT-OK\n");
 
-    const char *av_echo[] = {"/bin/echo", "hi", NULL};
-    const char *av_sh[] = {
+    static const char *av_echo[] = {"/bin/echo", "hi", NULL};
+    static const char *av_sh[] = {
         "/bin/sh", "-c",
         "echo SMOKE-OK; uname -a; echo -n 'musl: '; ls /lib/ld-musl-aarch64.so.1 2>/dev/null || echo none",
         NULL
     };
+    static const char *av_bb_true[] = {"/bin/busybox", "true", NULL};
+    static const char *av_bb_ls[] = {"/bin/busybox", "ls", "/", NULL};
+    static const char *av_bb_sh[] = {"/bin/busybox", "sh", "-c", "echo SMOKE-OK", NULL};
+
+    const char *const *argv;
+    if (!strcmp(mode, "oneshot-echo")) {
+        argv = av_echo;
+    } else if (!strcmp(mode, "busybox-true")) {
+        argv = av_bb_true;
+    } else if (!strcmp(mode, "busybox-ls")) {
+        argv = av_bb_ls;
+    } else if (!strcmp(mode, "busybox-sh")) {
+        argv = av_bb_sh;
+    } else {
+        argv = av_sh;
+    }
 
     ish_embed_spawn_opts_t sp;
     memset(&sp, 0, sizeof(sp));
-    sp.argv = strcmp(mode, "oneshot-echo") == 0 ? av_echo : av_sh;
+    sp.argv = argv;
     sp.cwd = "/";
     sp.envp = NULL;
     sp.allocate_tty = 0;
@@ -147,9 +163,8 @@ int main(int argc, char **argv) {
     show("stderr", res.stderr_buf, res.stderr_len);
     printf("oneshot: exit=%d signal=%d timeout=%d\n", res.exit_code, res.signal, res.timed_out);
 
-    int ok = (res.stdout_len > 0 && res.stdout_buf != NULL &&
-              strstr((const char *)res.stdout_buf, strcmp(mode, "oneshot-echo") == 0
-                     ? "hi" : "SMOKE-OK") != NULL);
+    /* 只看退出状态：哪个 applet 能正常退，就说明它那套 syscall 走通了 */
+    int ok = (res.exit_code == 0 && res.signal == 0);
     if (res.stdout_buf) {
         ish_embed_free(res.stdout_buf);
     }

@@ -66,7 +66,7 @@ jobs:
           xcrun simctl bootstatus "$DEV" -b
           set +e
           : > /tmp/smoke.log
-          for mode in oneshot-echo oneshot-sh stream-sh; do
+          for mode in oneshot-echo busybox-true busybox-ls busybox-sh oneshot-sh stream-sh; do
             echo "===== mode=$mode =====" | tee -a /tmp/smoke.log
             xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs "$mode" 2>&1 | tee -a /tmp/smoke.log
             echo "(mode $mode rc=${PIPESTATUS[0]})" | tee -a /tmp/smoke.log
