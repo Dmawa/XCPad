@@ -33,7 +33,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.18-probe2";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.20-ui";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -49,6 +49,70 @@ static UIColor *XCDim(void)    { return [UIColor colorWithRed:0.5569 green:0.556
 static UIColor *XCDim2(void)   { return [UIColor colorWithRed:0.4235 green:0.4235 blue:0.4392 alpha:1]; } // #6C6C70
 static UIColor *XCAccent(void) { return [UIColor colorWithRed:0.0392 green:0.5176 blue:1.0000 alpha:1]; } // #0A84FF
 static UIColor *XCSel(void)    { return [UIColor colorWithRed:0.1725 green:0.2941 blue:0.4510 alpha:1]; } // #2C4B73
+static UIColor *XCOk(void)     { return [UIColor colorWithRed:0.1882 green:0.8196 blue:0.3451 alpha:1]; } // #30D158
+static UIColor *XCWarn(void)   { return [UIColor colorWithRed:1.0000 green:0.8392 blue:0.0392 alpha:1]; } // #FFD60A
+static UIColor *XCErr(void)    { return [UIColor colorWithRed:1.0000 green:0.2706 blue:0.2275 alpha:1]; } // #FF453A
+static UIColor *XCTabOn(void)  { return [UIColor colorWithRed:0.2314 green:0.2314 blue:0.2549 alpha:1]; } // #3B3B41
+
+// SF Symbol → 上色的 UIImage（模板图，按 tint 渲染）
+static UIImage *XCSym(NSString *name, CGFloat pt, UIColor *tint) {
+    if (!name.length) return nil;
+    UIImage *img = [UIImage systemImageNamed:name];
+    if (!img) return nil;
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:pt
+                                                            weight:UIImageSymbolWeightMedium];
+        img = [img imageByApplyingSymbolConfiguration:cfg];
+    }
+    return tint ? [img imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal] : img;
+}
+
+static UIButton *XCIconBtn(NSString *sym, CGFloat pt, UIColor *tint, id target, SEL sel) {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    [b setImage:XCSym(sym, pt, tint) forState:UIControlStateNormal];
+    b.tintColor = tint;
+    [b addTarget:target action:sel forControlEvents:UIControlEventTouchUpInside];
+    b.layer.cornerRadius = 6;
+    b.imageView.contentMode = UIViewContentModeCenter;
+    return b;
+}
+
+static UIView *XCHairline(UIColor *c) {
+    UIView *v = [[UIView alloc] initWithFrame:CGRectZero];
+    v.backgroundColor = c ?: XCLine();
+    return v;
+}
+
+// Navigator 里按后缀给图标 / 颜色（跟 Xcode 一样：源码绿、头文件紫、plist 橙、脚本黄）
+static NSString *XCFileSymbol(NSString *name) {
+    NSString *e = [name.pathExtension lowercaseString];
+    if ([name hasSuffix:@"/"]) return @"folder.fill";
+    if ([e isEqualToString:@"m"] || [e isEqualToString:@"mm"] || [e isEqualToString:@"c"] ||
+        [e isEqualToString:@"cc"] || [e isEqualToString:@"cpp"]) return @"chevron.left.forwardslash.chevron.right";
+    if ([e isEqualToString:@"h"] || [e isEqualToString:@"hpp"]) return @"h.square";
+    if ([e isEqualToString:@"plist"]) return @"list.bullet.rectangle";
+    if ([e isEqualToString:@"sh"]) return @"terminal";
+    if ([e isEqualToString:@"png"] || [e isEqualToString:@"jpg"] || [e isEqualToString:@"jpeg"]) return @"photo";
+    if ([e isEqualToString:@"ipa"]) return @"iphone";
+    if ([e isEqualToString:@"deb"]) return @"shippingbox";
+    if ([e isEqualToString:@"dylib"]) return @"puzzlepiece.extension";
+    if ([e isEqualToString:@"md"]) return @"doc.plaintext";
+    return @"doc.text";
+}
+
+static UIColor *XCFileTint(NSString *name) {
+    NSString *e = [name.pathExtension lowercaseString];
+    if ([name hasSuffix:@"/"]) return [UIColor colorWithRed:0.3686 green:0.6392 blue:0.9373 alpha:1];
+    if ([e isEqualToString:@"m"] || [e isEqualToString:@"mm"] || [e isEqualToString:@"c"] ||
+        [e isEqualToString:@"cpp"]) return [UIColor colorWithRed:0.3765 green:0.8039 blue:0.5373 alpha:1];
+    if ([e isEqualToString:@"h"]) return [UIColor colorWithRed:0.6784 green:0.5569 blue:0.9412 alpha:1];
+    if ([e isEqualToString:@"plist"]) return [UIColor colorWithRed:0.9608 green:0.6588 blue:0.3020 alpha:1];
+    if ([e isEqualToString:@"sh"]) return [UIColor colorWithRed:0.9882 green:0.8745 blue:0.3608 alpha:1];
+    if ([e isEqualToString:@"ipa"] || [e isEqualToString:@"deb"] || [e isEqualToString:@"dylib"])
+        return [UIColor colorWithRed:0.9608 green:0.5569 blue:0.7412 alpha:1];
+    return XCDim();
+}
 
 
 // ---------------------------------------------------------------------------
@@ -983,6 +1047,7 @@ typedef void (^XCDoneBlock)(int status);
 
 @interface XCGutterView : UIView
 @property (nonatomic, weak) UITextView *textView;
+@property (nonatomic, assign) NSInteger currentLine;   // 当前光标所在行，Xcode 会把它加粗
 @end
 
 @implementation XCGutterView
@@ -1019,10 +1084,15 @@ typedef void (^XCDoneBlock)(int status);
         CGFloat y = fragRect.origin.y + tv.textContainerInset.top - tv.contentOffset.y;
         if (y < -20 || y > self.bounds.size.height + 20) return;
         NSString *s = [NSString stringWithFormat:@"%ld", (long)lineNo];
-        CGSize sz = [s sizeWithAttributes:attrs];
+        BOOL cur = (lineNo == self.currentLine);
+        NSDictionary *a = cur
+            ? @{NSFontAttributeName : [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightBold],
+                NSForegroundColorAttributeName : XCText()}
+            : attrs;
+        CGSize sz = [s sizeWithAttributes:a];
         [s drawAtPoint:CGPointMake(width - sz.width - 6,
                                    y + (fragRect.size.height - sz.height) * 0.5)
-        withAttributes:attrs];
+        withAttributes:a];
     }];
 }
 
@@ -2003,7 +2073,8 @@ static BOOL XCNameOK(NSString *s) {
 // 主界面
 // ---------------------------------------------------------------------------
 @interface XCRootController : UIViewController <UITableViewDataSource, UITableViewDelegate,
-                                                UITextViewDelegate, UIScrollViewDelegate>
+                                                UITextViewDelegate, UIScrollViewDelegate,
+                                                UITextFieldDelegate>
 
 @property (nonatomic, strong) UIView *header;
 @property (nonatomic, strong) UILabel *titleLbl;
@@ -2052,8 +2123,46 @@ static BOOL XCNameOK(NSString *s) {
 @property (nonatomic, assign) BOOL didRestore;      // 界面状态只还原一次
 @property (nonatomic, assign) BOOL restoring;       // 还原中别回写状态
 
+// ---- v0.20 Xcode 拟真外壳 ----
+@property (nonatomic, strong) UIButton *sideBtn;
+@property (nonatomic, strong) UIView *markBox;
+@property (nonatomic, strong) UILabel *projLbl;
+@property (nonatomic, strong) UIButton *buildBtn;
+@property (nonatomic, strong) UIButton *runBtn;
+@property (nonatomic, strong) UIButton *consoleBtn;
+@property (nonatomic, strong) UIButton *moreBtn;
+@property (nonatomic, strong) UIButton *jumpBtn;
+@property (nonatomic, strong) UIView *statusDot;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *navTabs;
+@property (nonatomic, strong) UITextField *filterField;
+@property (nonatomic, copy)   NSString *filterText;
+@property (nonatomic, strong) UIView *navFoot;
+@property (nonatomic, strong) UIScrollView *tabsScroll;
+@property (nonatomic, strong) UIView *jumpBar;
+@property (nonatomic, strong) NSMutableArray<NSString *> *tabs;
+@property (nonatomic, strong) UIView *emptyView;
+@property (nonatomic, strong) UIImageView *emptyIcon;
+@property (nonatomic, strong) UILabel *emptyTitle;
+@property (nonatomic, strong) UILabel *emptyHint;
+@property (nonatomic, strong) UIButton *emptyBtn;
+@property (nonatomic, strong) UILabel *issueChip;
+@property (nonatomic, assign) BOOL sideHidden;
+@property (nonatomic, assign) CGFloat lastTabW;
+
 // 动作
 - (void)onNew;
+- (void)onNavTab:(UIButton *)b;
+- (void)refreshNavTabs;
+- (void)onFilterChanged;
+- (void)onToggleSidebar;
+- (void)openTabForPath:(NSString *)path;
+- (void)rebuildTabs;
+- (void)onTabTap:(UITapGestureRecognizer *)g;
+- (void)onCloseTab:(UIButton *)b;
+- (void)clearEditor;
+- (void)onJumpBar;
+- (void)onMore;
+- (void)buildEmptyState;
 - (void)onSave;
 - (void)onBuild;
 - (void)onInstall;
@@ -2066,7 +2175,6 @@ static BOOL XCNameOK(NSString *s) {
 - (void)onDiag;
 - (void)onRoute;
 - (void)refreshRouteBtn;
-- (void)onSegChanged;
 - (NSString *)routeLabel;
 - (void)setBuildStatus:(NSString *)text color:(UIColor *)c;
 - (void)buildThenInstall:(BOOL)installAfter;
@@ -2147,68 +2255,140 @@ static BOOL XCNameOK(NSString *s) {
     self.sdkLabel = sc.length ? [NSString stringWithFormat:@"SDK %@", [sc lastPathComponent]]
                               : @"SDK 自动";
 
-    // ---- 工具栏 ----
-    self.header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    // ---- 顶栏（Xcode 单行工具条）----
+    self.header = [[UIView alloc] initWithFrame:CGRectZero];
     self.header.backgroundColor = XCBar();
     [self.view addSubview:self.header];
 
-    UIView *hline = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    UIView *hline = [[UIView alloc] initWithFrame:CGRectZero];
     hline.backgroundColor = XCLine();
     hline.tag = 9101;
     [self.header addSubview:hline];
 
-    self.titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
-    self.titleLbl.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightMedium];
-    self.titleLbl.textColor = XCDim();
-    self.titleLbl.text = @"~/XCPad";
+    // 左：侧栏开关 + 应用标记 + 项目名 / 路径
+    self.sideBtn = XCIconBtn(@"sidebar.left", 14, XCDim(), self, @selector(onToggleSidebar));
+    [self.header addSubview:self.sideBtn];
+
+    self.markBox = [[UIView alloc] initWithFrame:CGRectZero];
+    self.markBox.backgroundColor = XCAccent();
+    self.markBox.layer.cornerRadius = 5;
+    self.markBox.clipsToBounds = YES;
+    [self.header addSubview:self.markBox];
+
+    UILabel *mark = [[UILabel alloc] initWithFrame:CGRectZero];
+    mark.text = @"X";
+    mark.font = [UIFont systemFontOfSize:11 weight:UIFontWeightHeavy];
+    mark.textColor = [UIColor whiteColor];
+    mark.textAlignment = NSTextAlignmentCenter;
+    mark.tag = 9102;
+    [self.markBox addSubview:mark];
+
+    self.projLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.projLbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    self.projLbl.textColor = XCText();
+    self.projLbl.text = @"XCPad";
+    self.projLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.header addSubview:self.projLbl];
+
+    self.titleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.titleLbl.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    self.titleLbl.textColor = XCDim2();
+    self.titleLbl.text = XCVer;
     self.titleLbl.lineBreakMode = NSLineBreakByTruncatingMiddle;
     [self.header addSubview:self.titleLbl];
 
-    self.statusPill = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    // 中：构建 / 运行（Xcode 的 Product 组）
+    self.buildBtn = XCIconBtn(@"hammer.fill", 14, XCText(), self, @selector(onBuild));
+    [self.header addSubview:self.buildBtn];
+    self.runBtn = XCIconBtn(@"play.fill", 14, XCOk(), self, @selector(onInstall));
+    [self.header addSubview:self.runBtn];
+
+    // 路线选择器（Xcode 那个 scheme 下拉）
+    self.routeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.routeBtn.backgroundColor = XCTabOn();
+    self.routeBtn.layer.cornerRadius = 6;
+    self.routeBtn.layer.borderWidth = 0.5;
+    self.routeBtn.layer.borderColor = XCLine().CGColor;
+    self.routeBtn.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+    [self.routeBtn setTitleColor:XCText() forState:UIControlStateNormal];
+    [self.routeBtn addTarget:self action:@selector(onRoute) forControlEvents:UIControlEventTouchUpInside];
+    [self.header addSubview:self.routeBtn];
+    [self refreshRouteBtn];
+
+    // 右：状态灯 + 文字 + 调试区 / 更多
+    self.statusDot = [[UIView alloc] initWithFrame:CGRectZero];
+    self.statusDot.backgroundColor = XCDim2();
+    self.statusDot.layer.cornerRadius = 3.5;
+    [self.header addSubview:self.statusDot];
+
+    self.statusPill = [[UILabel alloc] initWithFrame:CGRectZero];
     self.statusPill.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
     self.statusPill.textColor = XCDim();
     self.statusPill.textAlignment = NSTextAlignmentRight;
     self.statusPill.text = @"就绪";
     [self.header addSubview:self.statusPill];
 
-    [self addButton:@"新建" action:@selector(onNew)];
-    [self addButton:@"保存" action:@selector(onSave)];
-    UIButton *bBuild = [self addButton:@"▶ 构建" action:@selector(onBuild)];
-    bBuild.backgroundColor = [UIColor colorWithRed:0.0510 green:0.2275 blue:0.4196 alpha:1];
-    bBuild.layer.borderColor = [UIColor colorWithRed:0.1216 green:0.4353 blue:0.9216 alpha:1].CGColor;
-    [self addButton:@"安装" action:@selector(onInstall)];
-    [self addButton:@"命令" action:@selector(onCommand)];
-    [self addButton:@"日志" action:@selector(onToggleConsole)];
-    [self addButton:@"错误" action:@selector(onJumpError)];
-    [self addButton:@"诊断" action:@selector(onDiag)];
-    self.routeBtn = [self addButton:@"路线" action:@selector(onRoute)];
-    [self refreshRouteBtn];
+    self.consoleBtn = XCIconBtn(@"rectangle.bottomthird.inset.filled", 14, XCDim(), self, @selector(onToggleConsole));
+    [self.header addSubview:self.consoleBtn];
 
-    // ---- 导航栏头部：文件 / 问题 ----
-    self.navHead = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
-    self.navHead.backgroundColor = XCNavHead();
+    self.moreBtn = XCIconBtn(@"ellipsis.circle", 15, XCDim(), self, @selector(onMore));
+    [self.header addSubview:self.moreBtn];
+
+    // ---- 左栏：图标分段 + 过滤条（Xcode Navigator）----
+    self.navHead = [[UIView alloc] initWithFrame:CGRectZero];
+    self.navHead.backgroundColor = XCNav();
     [self.view addSubview:self.navHead];
 
-    self.seg = [[UISegmentedControl alloc] initWithItems:@[@"文件", @"问题", @"产物"]];
-    self.seg.selectedSegmentIndex = 0;
-    self.seg.backgroundColor = [UIColor colorWithRed:0.1059 green:0.1059 blue:0.1216 alpha:1];
-    if (@available(iOS 13.0, *)) self.seg.selectedSegmentTintColor = XCBar2();
-    [self.seg setTitleTextAttributes:@{NSForegroundColorAttributeName : XCDim(),
-                                       NSFontAttributeName : [UIFont systemFontOfSize:11]}
-                            forState:UIControlStateNormal];
-    [self.seg setTitleTextAttributes:@{NSForegroundColorAttributeName : XCText(),
-                                       NSFontAttributeName : [UIFont systemFontOfSize:11]}
-                            forState:UIControlStateSelected];
-    [self.seg addTarget:self action:@selector(onSegChanged) forControlEvents:UIControlEventValueChanged];
-    [self.navHead addSubview:self.seg];
+    self.navTabs = [NSMutableArray array];
+    NSArray<NSString *> *navSyms = @[@"folder.fill", @"exclamationmark.triangle.fill", @"shippingbox.fill"];
+    NSArray<NSString *> *navTips = @[@"项目文件", @"问题", @"产物"];
+    for (NSInteger i = 0; i < (NSInteger)navSyms.count; i++) {
+        UIButton *b = XCIconBtn(navSyms[(NSUInteger)i], 13, XCDim2(), self, @selector(onNavTab:));
+        b.tag = 100 + i;
+        b.accessibilityLabel = navTips[(NSUInteger)i];
+        [self.navHead addSubview:b];
+        [self.navTabs addObject:b];
+    }
+    [self refreshNavTabs];
 
-    UIButton *bReload = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIButton *bReload = XCIconBtn(@"arrow.clockwise", 12, XCDim2(), self, @selector(onPullRefresh));
     bReload.tag = 9201;
-    [bReload setTitle:@"↻" forState:UIControlStateNormal];
-    [bReload setTitleColor:XCDim() forState:UIControlStateNormal];
-    bReload.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-    [bReload addTarget:self action:@selector(onPullRefresh) forControlEvents:UIControlEventTouchUpInside];
     [self.navHead addSubview:bReload];
+
+    self.filterField = [[UITextField alloc] initWithFrame:CGRectZero];
+    self.filterField.delegate = self;
+    self.filterField.backgroundColor = XCBg();
+    self.filterField.layer.cornerRadius = 5;
+    self.filterField.layer.borderWidth = 0.5;
+    self.filterField.layer.borderColor = XCLine().CGColor;
+    self.filterField.textColor = XCText();
+    self.filterField.font = [UIFont systemFontOfSize:11];
+    self.filterField.returnKeyType = UIReturnKeyDone;
+    self.filterField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    self.filterField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.filterField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.filterField.attributedPlaceholder =
+        [[NSAttributedString alloc] initWithString:@"过滤"
+                                        attributes:@{NSForegroundColorAttributeName : XCDim2()}];
+    UIImageView *mag = [[UIImageView alloc] initWithImage:XCSym(@"magnifyingglass", 10, XCDim2())];
+    mag.contentMode = UIViewContentModeCenter;
+    mag.frame = CGRectMake(0, 0, 22, 22);
+    self.filterField.leftView = mag;
+    self.filterField.leftViewMode = UITextFieldViewModeAlways;
+    [self.filterField addTarget:self action:@selector(onFilterChanged)
+               forControlEvents:UIControlEventEditingChanged];
+    [self.navHead addSubview:self.filterField];
+
+    // 左栏底部工具条（Xcode Navigator 底部的 ＋）
+    self.navFoot = [[UIView alloc] initWithFrame:CGRectZero];
+    self.navFoot.backgroundColor = XCNav();
+    [self.view addSubview:self.navFoot];
+    UIView *footHair = XCHairline(XCLine());
+    footHair.tag = 9202;
+    [self.navFoot addSubview:footHair];
+    UIButton *bAdd = XCIconBtn(@"plus", 13, XCDim(), self, @selector(onNew));
+    bAdd.tag = 9203;
+    [self.navFoot addSubview:bAdd];
 
     self.sectLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.sectLbl.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
@@ -2224,7 +2404,7 @@ static BOOL XCNameOK(NSString *s) {
     self.list.backgroundColor = XCNav();
     self.list.separatorColor = [UIColor colorWithRed:0.1255 green:0.1255 blue:0.1412 alpha:1];
     self.list.separatorInset = UIEdgeInsetsMake(0, 14, 0, 0);
-    self.list.rowHeight = 34;
+    self.list.rowHeight = 28;
     self.list.indicatorStyle = UIScrollViewIndicatorStyleWhite;
     if (@available(iOS 11.0, *)) self.list.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [self.view addSubview:self.list];
@@ -2238,35 +2418,38 @@ static BOOL XCNameOK(NSString *s) {
     self.vline.backgroundColor = XCLine();
     [self.view addSubview:self.vline];
 
-    // ---- 文件标签条 + 面包屑 ----
-    self.tabBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    // ---- 编辑区：文件标签条 + 跳转条 ----
+    self.tabBar = [[UIView alloc] initWithFrame:CGRectZero];
     self.tabBar.backgroundColor = XCBar();
     [self.view addSubview:self.tabBar];
 
-    self.tabLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
-    self.tabLbl.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
-    self.tabLbl.textColor = XCText();
-    self.tabLbl.backgroundColor = XCBg();
-    self.tabLbl.textAlignment = NSTextAlignmentCenter;
-    self.tabLbl.text = @"未打开";
-    self.tabLbl.layer.cornerRadius = 4;
-    self.tabLbl.clipsToBounds = YES;
-    [self.tabBar addSubview:self.tabLbl];
+    self.tabsScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.tabsScroll.showsHorizontalScrollIndicator = NO;
+    self.tabsScroll.alwaysBounceHorizontal = YES;
+    [self.tabBar addSubview:self.tabsScroll];
 
-    self.crumbLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
-    self.crumbLbl.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
-    self.crumbLbl.textColor = XCDim2();
-    self.crumbLbl.textAlignment = NSTextAlignmentRight;
-    self.crumbLbl.lineBreakMode = NSLineBreakByTruncatingHead;
-    [self.tabBar addSubview:self.crumbLbl];
+    self.jumpBar = [[UIView alloc] initWithFrame:CGRectZero];
+    self.jumpBar.backgroundColor = XCBg();
+    [self.tabBar addSubview:self.jumpBar];
 
-    self.settingsBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    [self.settingsBtn setTitle:@"⚙ 设置" forState:UIControlStateNormal];
-    [self.settingsBtn setTitleColor:XCDim() forState:UIControlStateNormal];
-    self.settingsBtn.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
-    [self.settingsBtn addTarget:self action:@selector(onSettings)
-               forControlEvents:UIControlEventTouchUpInside];
+    self.crumbLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.crumbLbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+    self.crumbLbl.textColor = XCDim();
+    self.crumbLbl.textAlignment = NSTextAlignmentLeft;
+    self.crumbLbl.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    self.crumbLbl.text = @"没有打开的文件";
+    [self.jumpBar addSubview:self.crumbLbl];
+
+    self.jumpBtn = XCIconBtn(@"chevron.down", 9, XCDim2(), self, @selector(onJumpBar));
+    [self.jumpBar addSubview:self.jumpBtn];
+
+    self.settingsBtn = XCIconBtn(@"gearshape", 13, XCDim(), self, @selector(onSettings));
     [self.tabBar addSubview:self.settingsBtn];
+
+    self.emptyView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.emptyView.backgroundColor = XCBg();
+    [self.view addSubview:self.emptyView];
+    [self buildEmptyState];
 
     // 补全弹窗（浮在编辑器上面，按光标定位）
     self.compBox = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 210, 100)];
@@ -2329,21 +2512,19 @@ static BOOL XCNameOK(NSString *s) {
     self.consoleTitle.text = @"调试区 · 构建输出";
     [self.consoleHead addSubview:self.consoleTitle];
 
-    UIButton *bClearLog = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIButton *bClearLog = XCIconBtn(@"trash", 11, XCDim(), self, @selector(onClearConsole));
     bClearLog.tag = 9301;
-    [bClearLog setTitle:@"清空" forState:UIControlStateNormal];
-    bClearLog.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
-    [bClearLog setTitleColor:XCDim() forState:UIControlStateNormal];
-    [bClearLog addTarget:self action:@selector(onClearConsole) forControlEvents:UIControlEventTouchUpInside];
     [self.consoleHead addSubview:bClearLog];
 
-    UIButton *bHideLog = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIButton *bHideLog = XCIconBtn(@"chevron.down", 11, XCDim(), self, @selector(onToggleConsole));
     bHideLog.tag = 9302;
-    [bHideLog setTitle:@"收起" forState:UIControlStateNormal];
-    bHideLog.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
-    [bHideLog setTitleColor:XCDim() forState:UIControlStateNormal];
-    [bHideLog addTarget:self action:@selector(onToggleConsole) forControlEvents:UIControlEventTouchUpInside];
     [self.consoleHead addSubview:bHideLog];
+
+    self.issueChip = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.issueChip.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightMedium];
+    self.issueChip.textColor = XCDim2();
+    self.issueChip.text = @"无问题";
+    [self.consoleHead addSubview:self.issueChip];
 
     // ---- 状态栏 ----
     self.status = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
@@ -2358,7 +2539,7 @@ static BOOL XCNameOK(NSString *s) {
     self.statusRight.textAlignment = NSTextAlignmentRight;
     [self.view addSubview:self.statusRight];
 
-    self.tabLbl.textColor = XCDim2();
+    self.emptyView.hidden = NO;
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(onBecameActive)
@@ -2373,6 +2554,11 @@ static BOOL XCNameOK(NSString *s) {
                                                      name:n
                                                    object:nil];
     }
+
+    // 后加的视图会盖住先加的：空状态和补全弹窗必须提到最上层，
+    // 否则编辑器（有自己的底色）把它们整个挡住
+    [self.view bringSubviewToFront:self.emptyView];
+    [self.view bringSubviewToFront:self.compBox];
 
     [self reloadList];
     [self updateStatus];
@@ -2432,63 +2618,142 @@ static BOOL XCNameOK(NSString *s) {
     CGFloat W = self.view.bounds.size.width;
     CGFloat H = self.view.bounds.size.height;
     UIEdgeInsets safe = self.view.safeAreaInsets;
-    CGFloat toolH = 48, navHeadH = 30, sectH = 18, tabH = 30, statusH = 22;
-    CGFloat sideW = (W < 700) ? 190 : 244;
+    CGFloat toolH = 46, segH = 30, filterH = 26, footH = 26, sectH = 18;
+    CGFloat tabH = 30, jumpH = 24, statusH = 22, gutterW = 44;
+    CGFloat sideW = self.sideHidden ? 0 : ((W < 700) ? 190 : 250);
+    CGFloat chromeH = tabH + jumpH + 0.5;
     CGFloat consoleH = self.consoleVisible ? MIN(260, H * 0.28) : 0;
     CGFloat bodyTop = safe.top + toolH;
-    CGFloat bodyBottom = H - safe.bottom - statusH;    // 状态栏上沿
-    CGFloat fullH = MAX(120, bodyBottom - bodyTop);   // 左边栏一直铺到底
-    CGFloat bodyH = MAX(120, fullH - consoleH);       // 右边编辑区让出调试区
+    CGFloat bodyBottom = H - safe.bottom - statusH;
+    CGFloat fullH = MAX(120, bodyBottom - bodyTop);
+    CGFloat bodyH = MAX(120, fullH - consoleH);
+    CGFloat pad = 10;
 
+    // ===== 顶栏 =====
     self.header.frame = CGRectMake(0, safe.top, W, toolH);
     UIView *hline = [self.header viewWithTag:9101];
-    hline.frame = CGRectMake(0, toolH - 1, W, 1);
+    hline.frame = CGRectMake(0, toolH - 0.5, W, 0.5);
 
-    self.navHead.frame = CGRectMake(0, bodyTop, sideW, navHeadH);
-    self.seg.frame = CGRectMake((sideW - 168) * 0.5, (navHeadH - 24) * 0.5, 168, 24);
-    UIButton *rl = (UIButton *)[self.navHead viewWithTag:9201];
-    rl.frame = CGRectMake(sideW - 28, (navHeadH - 22) * 0.5, 22, 22);
-    self.sectLbl.frame = CGRectMake(10, bodyTop + navHeadH, sideW - 20, sectH);
-    self.list.frame = CGRectMake(0, bodyTop + navHeadH + sectH, sideW,
-                                 MAX(0, fullH - navHeadH - sectH));
+    // 右组从右往左排
+    CGFloat x = W - pad - 28;
+    self.moreBtn.frame = CGRectMake(x, (toolH - 28) * 0.5, 28, 28);
+    x -= 32;
+    self.consoleBtn.frame = CGRectMake(x, (toolH - 28) * 0.5, 28, 28);
+    x -= 12;
+    CGFloat pillW = MIN(168, MAX(44, [self.statusPill sizeThatFits:CGSizeMake(240, toolH)].width));
+    self.statusPill.frame = CGRectMake(x - pillW, 0, pillW, toolH);
+    x -= (pillW + 9);
+    self.statusDot.frame = CGRectMake(x - 7, (toolH - 7) * 0.5, 7, 7);
+    CGFloat rightStart = x - 10;
 
-    self.vline.frame = CGRectMake(sideW - 0.5, bodyTop, 0.5, fullH);
+    // 左组
+    self.sideBtn.frame = CGRectMake(pad, (toolH - 28) * 0.5, 28, 28);
+    CGFloat cur = CGRectGetMaxX(self.sideBtn.frame) + 8;
+    self.markBox.frame = CGRectMake(cur, (toolH - 20) * 0.5, 20, 20);
+    ((UILabel *)[self.markBox viewWithTag:9102]).frame = self.markBox.bounds;
+    self.markBox.hidden = (W < 520);
+    cur = self.markBox.hidden ? cur : CGRectGetMaxX(self.markBox.frame) + 9;
 
-    self.tabBar.frame = CGRectMake(sideW, bodyTop, W - sideW, tabH);
-    self.tabLbl.frame = CGRectMake(0, 0, 120, tabH);
-    self.crumbLbl.frame = CGRectMake(124, 0, MAX(0, W - sideW - 124 - 82), tabH);
-    self.settingsBtn.frame = CGRectMake(W - 76, 0, 68, tabH);
-
-    self.gutter.frame = CGRectMake(sideW, bodyTop + tabH, 40, MAX(0, bodyH - tabH));
-    self.editor.frame = CGRectMake(sideW + 40, bodyTop + tabH, MAX(0, W - sideW - 40),
-                                   MAX(0, bodyH - tabH));
-
-    // 调试区只占右半边（左栏要能一直到底），带 26 的标题条
-    CGFloat consoleTop = bodyBottom - consoleH;
-    self.consoleHead.frame = CGRectMake(sideW, consoleTop, W - sideW, consoleH > 0 ? 26 : 0);
-    self.consoleTitle.frame = CGRectMake(10, 0, 220, 26);
-    UIButton *bc = (UIButton *)[self.consoleHead viewWithTag:9301];
-    bc.frame = CGRectMake(W - sideW - 96, 0, 44, 26);
-    UIButton *bh = (UIButton *)[self.consoleHead viewWithTag:9302];
-    bh.frame = CGRectMake(W - sideW - 48, 0, 44, 26);
-    self.console.frame = CGRectMake(sideW, consoleTop + 26, W - sideW, MAX(0, consoleH - 26));
-
-    self.status.frame = CGRectMake(8, H - safe.bottom - statusH, W * 0.5 - 12, statusH);
-    self.statusRight.frame = CGRectMake(W * 0.5 + 4, H - safe.bottom - statusH,
-                                        W * 0.5 - 12, statusH);
-
-    CGFloat bw = (W < 700) ? 44 : 54, gap = 5;
-    CGFloat x = W - 8 - bw;
-    for (UIButton *b in [self.btns reverseObjectEnumerator]) {
-        CGFloat w = (b == self.routeBtn) ? bw + 30 : bw;
-        b.frame = CGRectMake(x - (w - bw), (toolH - 28) * 0.5, w, 28);
-        x -= (w + gap);
+    // 中组贴住右组
+    CGFloat routeW = (W < 760) ? 76 : 92;
+    CGFloat groupW = 28 + 3 + 28 + 18 + 0.5 + routeW;
+    CGFloat midStart = MAX(cur + 70, rightStart - groupW);
+    CGFloat mx = midStart;
+    self.buildBtn.frame = CGRectMake(mx, (toolH - 28) * 0.5, 28, 28);
+    mx += 31;
+    self.runBtn.frame = CGRectMake(mx, (toolH - 28) * 0.5, 28, 28);
+    mx += 28 + 9;
+    UIView *sep2 = [self.header viewWithTag:9103];
+    if (!sep2) {
+        sep2 = XCHairline(XCLine());
+        sep2.tag = 9103;
+        [self.header addSubview:sep2];
     }
-    // 标题栏右侧的构建状态（Xcode 的 "Build Succeeded | Today at 8:24 PM"）
-    CGFloat pillW = MIN(230, MAX(64, [self.statusPill sizeThatFits:CGSizeMake(260, toolH)].width + 6));
-    self.statusPill.frame = CGRectMake(x - 10 - pillW, 0, pillW, toolH);
-    self.titleLbl.frame = CGRectMake(10, 0, MAX(40, x - 20 - pillW), toolH);
+    sep2.frame = CGRectMake(mx, 13, 0.5, toolH - 26);
+    mx += 9;
+    self.routeBtn.frame = CGRectMake(mx, (toolH - 26) * 0.5, routeW, 26);
+    self.routeBtn.hidden = (W < 560);
+
+    // 项目名 + 路径（挤到中组左边的空间里）
+    CGFloat nameW = MAX(56, midStart - cur - 12);
+    self.projLbl.frame = CGRectMake(cur, 6, nameW, 17);
+    self.titleLbl.frame = CGRectMake(cur, 23, nameW, 13);
+    self.titleLbl.hidden = (nameW < 96);
+
+    // ===== 左栏 =====
+    self.navHead.frame = CGRectMake(0, bodyTop, sideW, segH + filterH);
+    self.navHead.hidden = (sideW == 0);
+    CGFloat ix = 6;
+    for (UIButton *b in self.navTabs) {
+        b.frame = CGRectMake(ix, 2, 30, segH - 4);
+        ix += 30;
+    }
+    UIButton *rl = (UIButton *)[self.navHead viewWithTag:9201];
+    rl.frame = CGRectMake(sideW - 32, 2, 28, segH - 4);
+    self.filterField.frame = CGRectMake(8, segH, MAX(0, sideW - 16), filterH - 6);
+
+    self.sectLbl.frame = CGRectMake(10, bodyTop + segH + filterH, sideW - 20, sectH);
+    self.sectLbl.hidden = (sideW == 0);
+    CGFloat footTop = bodyBottom - footH;
+    self.list.frame = CGRectMake(0, bodyTop + segH + filterH + sectH, sideW,
+                                 MAX(0, footTop - (bodyTop + segH + filterH + sectH)));
+    self.list.hidden = (sideW == 0);
+    self.navFoot.frame = CGRectMake(0, footTop, sideW, footH);
+    self.navFoot.hidden = (sideW == 0);
+    UIView *footHair = [self.navFoot viewWithTag:9202];
+    footHair.frame = CGRectMake(0, 0, sideW, 0.5);
+    UIButton *bAdd = (UIButton *)[self.navFoot viewWithTag:9203];
+    bAdd.frame = CGRectMake(6, 4, 28, footH - 8);
+    self.vline.frame = CGRectMake(MAX(0, sideW - 0.5), bodyTop, 0.5, fullH);
+    self.vline.hidden = (sideW == 0);
+
+    // ===== 编辑区 =====
+    CGFloat edX = sideW;
+    CGFloat edW = MAX(60, W - edX);
+    self.tabBar.frame = CGRectMake(edX, bodyTop, edW, chromeH);
+    self.tabsScroll.frame = CGRectMake(0, 0, MAX(40, edW - 38), tabH);
+    self.settingsBtn.frame = CGRectMake(edW - 34, (tabH - 28) * 0.5, 28, 28);
+    self.jumpBar.frame = CGRectMake(0, tabH + 0.5, edW, jumpH);
+    self.crumbLbl.frame = CGRectMake(12, 0, MAX(40, edW - 42), jumpH);
+    self.jumpBtn.frame = CGRectMake(edW - 26, (jumpH - 14) * 0.5, 16, 14);
+
+    CGFloat edTop = bodyTop + chromeH;
+    CGFloat edH = MAX(40, bodyH - chromeH);
+    self.gutter.frame = CGRectMake(edX, edTop, gutterW, edH);
+    self.editor.frame = CGRectMake(edX + gutterW, edTop, MAX(40, edW - gutterW), edH);
+
+    self.emptyView.frame = CGRectMake(edX, edTop, edW, edH);
+    CGFloat ecx = edW * 0.5;
+    self.emptyIcon.frame = CGRectMake(ecx - 22, edH * 0.5 - 80, 44, 44);
+    self.emptyTitle.frame = CGRectMake(20, edH * 0.5 - 24, edW - 40, 22);
+    self.emptyHint.frame = CGRectMake(20, edH * 0.5 + 2, edW - 40, 34);
+    self.emptyBtn.frame = CGRectMake(ecx - 58, edH * 0.5 + 44, 116, 30);
+
+    // 标签条宽度变了才重建（避免每次布局都拆一遍视图）
+    if (self.lastTabW - edW > 0.5 || edW - self.lastTabW > 0.5) {
+        self.lastTabW = edW;
+        [self rebuildTabs];
+    }
+
+    // ===== 调试区（只占右半边）=====
+    CGFloat consoleTop = bodyBottom - consoleH;
+    self.consoleHead.frame = CGRectMake(edX, consoleTop, edW, consoleH > 0 ? 26 : 0);
+    self.consoleHead.hidden = (consoleH <= 0);
+    self.consoleTitle.frame = CGRectMake(10, 0, 150, 26);
+    self.issueChip.frame = CGRectMake(118, 0, MAX(0, edW - 118 - 96), 26);
+    UIButton *bc = (UIButton *)[self.consoleHead viewWithTag:9301];
+    bc.frame = CGRectMake(edW - 88, 0, 40, 26);
+    UIButton *bh = (UIButton *)[self.consoleHead viewWithTag:9302];
+    bh.frame = CGRectMake(edW - 44, 0, 40, 26);
+    self.console.frame = CGRectMake(edX, consoleTop + 26, edW, MAX(0, consoleH - 26));
+    self.console.hidden = (consoleH <= 0);
+
+    // ===== 状态栏 =====
+    self.status.frame = CGRectMake(10, H - safe.bottom - statusH, W * 0.62 - 12, statusH);
+    self.statusRight.frame = CGRectMake(W * 0.62, H - safe.bottom - statusH,
+                                        W * 0.38 - 10, statusH);
 }
+
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
     return UIStatusBarStyleLightContent;
@@ -2496,14 +2761,225 @@ static BOOL XCNameOK(NSString *s) {
 
 #pragma mark - 导航栏切换
 
-- (void)onSegChanged {
-    self.navTab = self.seg.selectedSegmentIndex;
-    self.sectLbl.text = (self.navTab == 0) ? @"PROJECT" : @"ISSUES";
+- (void)onNavTab:(UIButton *)b {
+    self.navTab = b.tag - 100;
+    if (self.navTab < 0 || self.navTab > 2) self.navTab = 0;
+    [self refreshNavTabs];
     [self reloadList];
     [self saveUIState];
 }
 
-#pragma mark - 列表
+- (void)refreshNavTabs {
+    NSArray<NSString *> *syms = @[@"folder.fill", @"exclamationmark.triangle.fill", @"shippingbox.fill"];
+    for (NSUInteger i = 0; i < self.navTabs.count; i++) {
+        UIButton *b = self.navTabs[i];
+        BOOL on = ((NSInteger)i == self.navTab);
+        [b setImage:XCSym(syms[i], 13, on ? XCAccent() : XCDim2()) forState:UIControlStateNormal];
+        b.backgroundColor = on ? XCTabOn() : [UIColor clearColor];
+    }
+}
+
+- (void)onFilterChanged {
+    self.filterText = self.filterField.text;
+    [self reloadList];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return YES;
+}
+
+- (void)onToggleSidebar {
+    self.sideHidden = !self.sideHidden;
+    [self.view setNeedsLayout];
+    [UIView animateWithDuration:0.18 animations:^{ [self.view layoutIfNeeded]; }];
+}
+
+// ---- 文件标签（多标签，最多 8 个）----
+- (void)openTabForPath:(NSString *)path {
+    if (!path.length) return;
+    if (!self.tabs) self.tabs = [NSMutableArray array];
+    [self.tabs removeObject:path];
+    [self.tabs insertObject:path atIndex:0];
+    while (self.tabs.count > 8) [self.tabs removeLastObject];
+    [self rebuildTabs];
+}
+
+- (void)rebuildTabs {
+    if (!self.tabsScroll) return;
+    for (UIView *v in [self.tabsScroll.subviews copy]) [v removeFromSuperview];
+    CGFloat h = MAX(24, self.tabsScroll.bounds.size.height);
+    CGFloat x = 0;
+    for (NSUInteger i = 0; i < self.tabs.count; i++) {
+        NSString *p = self.tabs[i];
+        BOOL active = [p isEqualToString:self.openFile ?: @""];
+        CGFloat w = MIN(196, MAX(98, (CGFloat)(p.lastPathComponent.length) * 7.2 + 46));
+        UIView *tab = [[UIView alloc] initWithFrame:CGRectMake(x, 0, w, h)];
+        tab.backgroundColor = active ? XCBg() : [UIColor clearColor];
+        tab.tag = 500 + (NSInteger)i;
+        if (active) {
+            UIView *top = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 1.5)];
+            top.backgroundColor = XCAccent();
+            [tab addSubview:top];
+        }
+        UIImageView *iv = [[UIImageView alloc] initWithImage:
+                           XCSym(XCFileSymbol(p.lastPathComponent), 10, XCFileTint(p.lastPathComponent))];
+        iv.contentMode = UIViewContentModeCenter;
+        iv.frame = CGRectMake(9, (h - 13) * 0.5, 13, 13);
+        [tab addSubview:iv];
+
+        UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(26, 0, w - 26 - 22, h)];
+        lb.text = p.lastPathComponent;
+        lb.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+        lb.textColor = active ? XCText() : XCDim();
+        lb.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        [tab addSubview:lb];
+
+        UIButton *cl = XCIconBtn(@"xmark", 8, XCDim2(), self, @selector(onCloseTab:));
+        cl.tag = 500 + (NSInteger)i;
+        cl.frame = CGRectMake(w - 21, (h - 18) * 0.5, 18, 18);
+        [tab addSubview:cl];
+
+        UIView *hair = XCHairline(XCLine());
+        hair.frame = CGRectMake(w - 0.5, 0, 0.5, h);
+        [tab addSubview:hair];
+
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                             action:@selector(onTabTap:)];
+        [tab addGestureRecognizer:tap];
+        [self.tabsScroll addSubview:tab];
+        x += w;
+    }
+    self.tabsScroll.contentSize = CGSizeMake(MAX(x, self.tabsScroll.bounds.size.width), h);
+}
+
+- (void)onTabTap:(UITapGestureRecognizer *)g {
+    NSInteger i = g.view.tag - 500;
+    if (i < 0 || i >= (NSInteger)self.tabs.count) return;
+    NSString *p = self.tabs[(NSUInteger)i];
+    if (![p isEqualToString:self.openFile ?: @""]) [self openFile:p];
+}
+
+- (void)onCloseTab:(UIButton *)b {
+    NSInteger i = b.tag - 500;
+    if (i < 0 || i >= (NSInteger)self.tabs.count) return;
+    [self saveIfDirty];
+    NSString *p = self.tabs[(NSUInteger)i];
+    [self.tabs removeObjectAtIndex:(NSUInteger)i];
+    if ([p isEqualToString:self.openFile ?: @""]) {
+        if (i < (NSInteger)self.tabs.count) {
+            [self openFile:self.tabs[(NSUInteger)i]];
+        } else if (self.tabs.count) {
+            [self openFile:self.tabs.firstObject];
+        } else {
+            [self clearEditor];
+        }
+    }
+    [self rebuildTabs];
+}
+
+- (void)clearEditor {
+    self.openFile = nil;
+    self.projectRoot = nil;
+    self.dirty = NO;
+    self.editor.text = @"";
+    self.crumbLbl.text = @"没有打开的文件";
+    self.emptyView.hidden = NO;
+    self.gutter.hidden = YES;
+    [self applySyntax];
+    [self.gutter setNeedsDisplay];
+    [self updateStatus];
+    [self rebuildTabs];
+    [self saveUIState];
+}
+
+// ---- 跳转条：列出同目录文件，直接跳 ----
+- (void)onJumpBar {
+    if (!self.openFile) { [self flash:@"没打开文件"]; return; }
+    NSString *dir = [self.openFile stringByDeletingLastPathComponent];
+    NSMutableArray<NSString *> *files = [NSMutableArray array];
+    for (NSString *n in XCList(dir)) {
+        if ([n hasPrefix:@"."]) continue;
+        NSString *full = [dir stringByAppendingPathComponent:n];
+        if (!XCIsDir(full)) [files addObject:full];
+    }
+    if (!files.count) { [self flash:@"这层没有别的文件"]; return; }
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:dir
+                                                               message:nil
+                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *f in files) {
+        BOOL cur = [f isEqualToString:self.openFile ?: @""];
+        NSString *title = [NSString stringWithFormat:@"%@%@", cur ? @"✓ " : @"", [f lastPathComponent]];
+        [ac addAction:[UIAlertAction actionWithTitle:title
+                                               style:UIAlertActionStyleDefault
+                                             handler:^(UIAlertAction *a) { [self openFile:f]; }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = self.jumpBtn ?: self.view;
+        ac.popoverPresentationController.sourceRect = self.jumpBtn.bounds;
+    }
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+// ---- 顶栏「⋯」：Xcode 里分散在菜单里的那些命令 ----
+- (void)onMore {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:nil
+                                                               message:nil
+                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray *items = @[@"保存（⌘S）", @"安装到设备", @"运行命令…", @"诊断", @"设置"];
+    for (NSUInteger i = 0; i < items.count; i++) {
+        [ac addAction:[UIAlertAction actionWithTitle:items[i]
+                                               style:UIAlertActionStyleDefault
+                                             handler:^(UIAlertAction *a) {
+            switch (i) {
+                case 0: [self onSave]; break;
+                case 1: [self onInstall]; break;
+                case 2: [self onCommand]; break;
+                case 3: [self onDiag]; break;
+                default: [self onSettings]; break;
+            }
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = self.moreBtn ?: self.view;
+        ac.popoverPresentationController.sourceRect = self.moreBtn.bounds;
+    }
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)buildEmptyState {
+    self.emptyIcon = [[UIImageView alloc] initWithImage:XCSym(@"doc.text.magnifyingglass", 38, XCDim2())];
+    self.emptyIcon.contentMode = UIViewContentModeCenter;
+    [self.emptyView addSubview:self.emptyIcon];
+
+    self.emptyTitle = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.emptyTitle.text = @"没有打开的编辑器";
+    self.emptyTitle.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    self.emptyTitle.textColor = XCDim();
+    self.emptyTitle.textAlignment = NSTextAlignmentCenter;
+    [self.emptyView addSubview:self.emptyTitle];
+
+    self.emptyHint = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.emptyHint.text = @"在左边挑一个文件，或用左下角 ＋ 新建项目";
+    self.emptyHint.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+    self.emptyHint.textColor = XCDim2();
+    self.emptyHint.textAlignment = NSTextAlignmentCenter;
+    self.emptyHint.numberOfLines = 2;
+    [self.emptyView addSubview:self.emptyHint];
+
+    self.emptyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.emptyBtn setTitle:@"新建项目" forState:UIControlStateNormal];
+    self.emptyBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    self.emptyBtn.tintColor = XCAccent();
+    self.emptyBtn.layer.cornerRadius = 6;
+    self.emptyBtn.layer.borderWidth = 0.5;
+    self.emptyBtn.layer.borderColor = XCAccent().CGColor;
+    [self.emptyBtn addTarget:self action:@selector(onNew) forControlEvents:UIControlEventTouchUpInside];
+    [self.emptyView addSubview:self.emptyBtn];
+}
+
 
 - (void)reloadList {
     [self.rows removeAllObjects];
@@ -2561,6 +3037,23 @@ static BOOL XCNameOK(NSString *s) {
             [self.rows addObject:@"（空目录）"];
         }
     }
+    // 过滤条只在项目页生效（问题/产物页的行和背后的数组一一对应，过滤会错位）
+    if (self.filterText.length && self.navTab == 0) {
+        NSMutableArray<NSString *> *fr = [NSMutableArray array];
+        NSMutableArray<NSString *> *fp = [NSMutableArray array];
+        NSString *q = [self.filterText lowercaseString];
+        for (NSUInteger i = 0; i < self.rows.count; i++) {
+            NSString *nm = self.rows[i];
+            if ([self isHintRow:nm] || [nm isEqualToString:@".."]) continue;
+            if ([[nm lowercaseString] rangeOfString:q].location == NSNotFound) continue;
+            [fr addObject:nm];
+            if (i < self.rowPaths.count) [fp addObject:self.rowPaths[i]];
+        }
+        [self.rows setArray:fr];
+        [self.rowPaths setArray:fp];
+        if (!self.rows.count) [self.rows addObject:@"（没匹配到）"];
+    }
+
     NSString *tag = @"";
     if ([gRootNote isEqualToString:@"sandbox"]) tag = @" · 本地";
     else if ([gRootNote isEqualToString:@"readonly"]) tag = @" · 只读";
@@ -2580,8 +3073,8 @@ static BOOL XCNameOK(NSString *s) {
         }
     }
     NSString *rel = [self.listDir stringByReplacingOccurrencesOfString:XCRootDir withString:@"~/XCPad"];
-    self.titleLbl.text = [NSString stringWithFormat:@"%@  ·  %@", XCVer,
-                          (self.navTab == 1) ? @"问题" : rel];
+    self.titleLbl.text = [NSString stringWithFormat:@"%@  ·  %@", XCVer, rel];
+    self.projLbl.text = [rel lastPathComponent].length ? [rel lastPathComponent] : @"XCPad";
     [self updateStatus];
 }
 
@@ -2609,6 +3102,20 @@ static BOOL XCNameOK(NSString *s) {
         cell.selectedBackgroundView = sel;
     }
     NSString *name = self.rows[(NSUInteger)indexPath.row];
+
+    // Navigator 图标（Xcode 风格：文件夹蓝、源码绿、头文件紫、plist 橙、脚本黄）
+    NSString *sym = [self isHintRow:name] ? nil : XCFileSymbol(name);
+    UIColor *stint = XCFileTint(name);
+    if (self.navTab == 1) {
+        BOOL warn = [name hasPrefix:@"⚠"];
+        sym = warn ? @"exclamationmark.triangle.fill" : @"xmark.octagon.fill";
+        stint = warn ? XCWarn() : XCErr();
+    } else if ([name isEqualToString:@".."]) {
+        sym = @"chevron.up";
+        stint = XCDim();
+    }
+    cell.imageView.image = sym ? XCSym(sym, 12, stint) : nil;
+    cell.imageView.contentMode = UIViewContentModeCenter;
 
     if (self.navTab == 2) {
         cell.textLabel.numberOfLines = 1;
@@ -2716,13 +3223,14 @@ static BOOL XCNameOK(NSString *s) {
     self.editor.text = txt;
     self.editor.contentOffset = CGPointMake(0, 0);
     self.dirty = NO;
-    self.tabLbl.text = [path lastPathComponent];
-    self.tabLbl.textColor = XCText();
+    [self openTabForPath:path];
     {
         NSString *rel = [path stringByReplacingOccurrencesOfString:XCRootDir withString:@""];
         rel = [rel stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
-        self.crumbLbl.text = [rel stringByReplacingOccurrencesOfString:@"/" withString:@" › "];
+        self.crumbLbl.text = [rel stringByReplacingOccurrencesOfString:@"/" withString:@"  ›  "];
     }
+    self.emptyView.hidden = YES;
+    self.gutter.hidden = NO;
     [self applySyntax];
     [self.gutter setNeedsDisplay];
     [self updateStatus];
@@ -3210,7 +3718,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
         NSInteger tab = [d[@"navTab"] integerValue];
         if (tab < 0 || tab > 2) tab = 0;
         self.navTab = tab;
-        self.seg.selectedSegmentIndex = tab;
+        [self refreshNavTabs];
         self.sectLbl.text = (tab == 1) ? @"ISSUES" : ((tab == 2) ? @"PRODUCTS" : @"PROJECT");
         [self reloadList];
 
@@ -3352,7 +3860,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
 - (void)setBuildStatus:(NSString *)text color:(UIColor *)c {
     self.statusPill.text = text;
     self.statusPill.textColor = c ?: XCDim();
-    [self.view setNeedsLayout];
+    self.statusDot.backgroundColor = c ?: XCDim2();
 }
 
 - (void)onBuild {
@@ -4020,9 +4528,9 @@ static NSString *const XCStateKey = @"XCPadUIState";
 #pragma mark - 编译路线（两条都留，用户自己挑）
 
 - (NSString *)routeLabel {
-    if ([self.routeChoice isEqualToString:@"b"]) return @"路线·B";
-    if ([self.routeChoice isEqualToString:@"a"]) return @"路线·A";
-    return @"路线·自动";
+    if ([self.routeChoice isEqualToString:@"b"]) return @"B · TheosLab";
+    if ([self.routeChoice isEqualToString:@"a"]) return @"A · 原生";
+    return @"自动";
 }
 
 - (void)refreshRouteBtn {
@@ -4068,7 +4576,6 @@ static NSString *const XCStateKey = @"XCPadUIState";
 
 - (void)updateStatus {
     if (self.building) return;
-    NSString *f = self.openFile ? [self.openFile lastPathComponent] : @"未打开文件";
     NSInteger line = 1, col = 1;
     NSString *text = self.editor.text ?: @"";
     NSUInteger sel = self.editor.selectedRange.location;
@@ -4077,15 +4584,32 @@ static NSString *const XCStateKey = @"XCPadUIState";
         if ([text characterAtIndex:i] == '\n') { line++; col = 1; }
         else { col++; }
     }
-    NSString *proj = self.projectRoot ? [self.projectRoot lastPathComponent] : @"-";
-    self.status.text = [NSString stringWithFormat:@"Ln %ld, Col %ld   %@   %@  %@",
-                        (long)line, (long)col, proj, f,
-                        self.dirty ? @"● 未保存" : @"已保存"];
-    NSString *rt = [self.routeChoice isEqualToString:@"b"] ? @"路线 B"
-                 : ([self.routeChoice isEqualToString:@"a"] ? @"路线 A" : @"路线 自动");
-    self.statusRight.text = [NSString stringWithFormat:@"%@   %@   %@",
-                             rt, self.sdkLabel ?: @"SDK 自动", XCVer];
+    self.gutter.currentLine = line;
+    [self.gutter setNeedsDisplay];
+
+    NSUInteger errs = 0, warns = 0;
+    for (NSDictionary *p in self.problems) {
+        if ([p[@"sev"] isEqualToString:@"warning"]) warns++;
+        else errs++;
+    }
+    NSString *issueTxt = (errs || warns)
+        ? [NSString stringWithFormat:@"%lu 个错误  %lu 个警告", (unsigned long)errs, (unsigned long)warns]
+        : @"✓ 无问题";
+    self.status.text = [NSString stringWithFormat:@"Ln %ld, Col %ld     %@%@",
+                        (long)line, (long)col, issueTxt, self.dirty ? @"     ● 未保存" : @""];
+    self.status.textColor = errs ? XCErr() : XCDim();
+    self.statusRight.text = [NSString stringWithFormat:@"%@    %@    UTF-8",
+                             [self routeLabel], self.sdkLabel ?: @"SDK 自动"];
+
+    self.issueChip.text = issueTxt;
+    self.issueChip.textColor = errs ? XCErr() : (warns ? XCWarn() : XCDim2());
+    self.emptyView.hidden = (self.openFile != nil);
+    self.gutter.hidden = (self.openFile == nil);
+    [self.consoleBtn setImage:XCSym(@"rectangle.bottomthird.inset.filled", 14,
+                                    self.consoleVisible ? XCAccent() : XCDim())
+                     forState:UIControlStateNormal];
 }
+
 
 - (void)flash:(NSString *)msg {
     self.status.text = msg ?: @"";
