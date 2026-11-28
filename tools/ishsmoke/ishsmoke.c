@@ -536,8 +536,8 @@ int main(int argc, char **argv) {
         cmd_argv = av_ios_build;
         wd_sec = 600;
         timeout_ms = 540000;
-    } else if (!strcmp(mode, "provision-apk") || !strcmp(mode, "provision-finish") ||
-               !strcmp(mode, "check-provision")) {
+    } else if (!strcmp(mode, "provision-apk") || !strcmp(mode, "provision-push") ||
+               !strcmp(mode, "provision-finalize") || !strcmp(mode, "check-provision")) {
         wd_sec = 1800;      /* 装 400MB 工具链很慢，看门狗放宽 */
         timeout_ms = 1500000;
     } else if (!strcmp(mode, "net-check")) {
@@ -594,11 +594,13 @@ int main(int argc, char **argv) {
         return bad ? 12 : 0;
     }
 
-    /* 打包用第二步：推 SDK / ldid 进去，解包、装 ldid、写 clang 包装脚本、打标记（2 次会话） */
-    if (!strcmp(mode, "provision-finish")) {
+    /* 打包用第二步：只推 SDK / ldid 进去（1 次会话）。
+     拆这么细是因为：fakefs 装到 400MB 之后，同一个进程第二次 spawn 就可能在
+     build_spawn_payload 里 SIGSEGV，所以每个进程只干一次 spawn。 */
+    if (!strcmp(mode, "provision-push")) {
         const char *sdk_path = (argc > 3) ? argv[3] : NULL;
         const char *ldid_path = (argc > 4) ? argv[4] : NULL;
-        printf("PROVISION-FINISH sdk=%s ldid=%s\n", sdk_path ? sdk_path : "(null)",
+        printf("PROVISION-PUSH sdk=%s ldid=%s\n", sdk_path ? sdk_path : "(null)",
                ldid_path ? ldid_path : "(null)");
         if (!sdk_path || !ldid_path) {
             printf("MFMT|mode=%s|tty=0|rc=-1|exit=-1|sig=0|to=1|ok=0\n", mode);
@@ -608,22 +610,6 @@ int main(int argc, char **argv) {
         const char *hosts[2] = { sdk_path, ldid_path };
         const char *guests[2] = { "/tmp/sdk.tar.xz", "/tmp/ldid" };
         int bad = push_files(inst, hosts, guests, 2);
-        if (bad == 0) {
-            bad = run_script(inst,
-                "set -e; "
-                "mkdir -p /opt/sdk /opt/xcpad/bin /usr/local/bin; "
-                "tar -xJf /tmp/sdk.tar.xz -C /opt/sdk; "
-                "ls -d /opt/sdk/*.sdk; "
-                "cp -f /tmp/ldid /usr/local/bin/ldid; chmod 755 /usr/local/bin/ldid; "
-                "printf '#!/bin/sh\\nexec /usr/lib/llvm17/bin/clang -fuse-ld=lld "
-                "--ld-path=/usr/bin/ld64.lld \"$@\"\\n' > /opt/xcpad/bin/clang; "
-                "chmod 755 /opt/xcpad/bin/clang; "
-                "cp -f /opt/xcpad/bin/clang /opt/xcpad/bin/clang++; "
-                "touch /opt/.xcpad-ready; "
-                "echo PROVISION-OK; "
-                "/opt/xcpad/bin/clang --version | head -2",
-                "finalize", 900000);
-        }
         ish_embed_shutdown(inst, 3000);
         printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
                mode, bad, bad ? 1 : 0, bad ? 0 : 1);
@@ -631,7 +617,30 @@ int main(int argc, char **argv) {
         return bad ? 12 : 0;
     }
 
-    /* 校验预置结果（打包时用；顺便让 sqlite 干净地关一次，WAL 会并回主库） */
+    /* 打包用第三步：解 SDK、装 ldid、写 clang 包装脚本、打标记（1 次会话） */
+    if (!strcmp(mode, "provision-finalize")) {
+        int bad = run_script(inst,
+            "set -e; "
+            "mkdir -p /opt/sdk /opt/xcpad/bin /usr/local/bin; "
+            "tar -xJf /tmp/sdk.tar.xz -C /opt/sdk; "
+            "ls -d /opt/sdk/*.sdk; "
+            "cp -f /tmp/ldid /usr/local/bin/ldid; chmod 755 /usr/local/bin/ldid; "
+            "printf '#!/bin/sh\\nexec /usr/lib/llvm17/bin/clang -fuse-ld=lld "
+            "--ld-path=/usr/bin/ld64.lld \"$@\"\\n' > /opt/xcpad/bin/clang; "
+            "chmod 755 /opt/xcpad/bin/clang; "
+            "cp -f /opt/xcpad/bin/clang /opt/xcpad/bin/clang++; "
+            "rm -f /tmp/sdk.tar.xz /tmp/ldid; "
+            "touch /opt/.xcpad-ready; "
+            "echo PROVISION-OK; "
+            "/opt/xcpad/bin/clang --version | head -2",
+            "finalize", 900000);
+        ish_embed_shutdown(inst, 3000);
+        printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
+               mode, bad, bad ? 1 : 0, bad ? 0 : 1);
+        printf(bad ? "SMOKE-FAIL\n" : "SMOKE-PASS\n");
+        return bad ? 12 : 0;
+    }
+
     if (!strcmp(mode, "check-provision")) {
         int rc2 = run_script(inst,
             "ls -l /opt/.xcpad-ready /opt/xcpad/bin/clang /usr/local/bin/ldid; "

@@ -93,8 +93,11 @@ jobs:
               xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision-apk \
               2>&1 | tee -a /tmp/provision.log || true
             perl -e 'alarm shift; exec @ARGV' 900 \
-              xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision-finish \
+              xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision-push \
               /tmp/iPhoneOS16.5.sdk.tar.xz /tmp/ldid_linux_aarch64 2>&1 | tee -a /tmp/provision.log || true
+            perl -e 'alarm shift; exec @ARGV' 900 \
+              xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision-finalize \
+              2>&1 | tee -a /tmp/provision.log || true
             if grep -q 'PROVISION-OK' /tmp/provision.log; then ok=1; break; fi
             echo "---- attempt $attempt 失败，重试 ----" | tee -a /tmp/provision.log
           done
