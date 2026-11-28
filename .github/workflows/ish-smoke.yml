@@ -1,6 +1,6 @@
 name: iSH Smoke
 
-# 只干一件事：证明「沙盒进程内能 boot 一次 Linux」。
+# 只干一件事：证明「沙盒进程内能跑 Linux 命令」，并逐步定位 sh 触发 SIGTRAP 的位置。
 # 这是路线 B（非越狱设备）的第一道门，跑通了才值得往上接 rootfs 和 Theos。
 on:
   workflow_dispatch:
@@ -34,14 +34,14 @@ jobs:
           ls -la /tmp/rootfs/fs | head -20
           du -sh /tmp/rootfs
 
-      - name: 编 smoke（ios-arm64-simulator 切片）
+      - name: 编 smoke（ios-arm64-simulator 切片，带 backtrace 符号）
         run: |
           set -x
           SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
           XC=/tmp/ish/libIshKernel.xcframework
           ls -l "$XC/ios-arm64-simulator/libIshKernel.a"
           clang -target arm64-apple-ios16.0-simulator -isysroot "$SDK" \
-            -O1 -g -Wall -Wno-unused-parameter \
+            -O1 -g -fno-omit-frame-pointer -rdynamic -Wall -Wno-unused-parameter \
             -I tools/ishsmoke \
             tools/ishsmoke/ishsmoke.c \
             "$XC/ios-arm64-simulator/libIshKernel.a" \
@@ -49,7 +49,7 @@ jobs:
           file /tmp/ishsmoke
           codesign -s - -f /tmp/ishsmoke || true
 
-      - name: 起模拟器，在里面 spawn 探针
+      - name: 起模拟器，跑模式矩阵
         run: |
           set -x
           DEV=$(xcrun simctl list devices available -j | python3 -c "
@@ -64,21 +64,28 @@ jobs:
           echo "device=$DEV"
           xcrun simctl boot "$DEV" 2>/dev/null || true
           xcrun simctl bootstatus "$DEV" -b
+          MODES="oneshot-echo busybox-true busybox-ls busybox-sh busybox-sh@tty busybox-ash-colon busybox-ash-colon@tty busybox-sh-exit0 busybox-sh-i oneshot-sh oneshot-sh@tty stream-sh stream-sh@tty"
           set +e
           : > /tmp/smoke.log
-          for mode in oneshot-echo busybox-true busybox-ls busybox-sh oneshot-sh stream-sh; do
+          for mode in $MODES; do
             echo "===== mode=$mode =====" | tee -a /tmp/smoke.log
             xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs "$mode" 2>&1 | tee -a /tmp/smoke.log
             echo "(mode $mode rc=${PIPESTATUS[0]})" | tee -a /tmp/smoke.log
           done
           set -e
-          echo "---- 汇总 ----"
-          grep -E 'BOOT-OK|SMOKE-PASS|崩了|FAIL' /tmp/smoke.log || true
-          if grep -q 'SMOKE-PASS' /tmp/smoke.log; then
-            echo "至少一种调用方式跑通了"
+          echo "======== 结果矩阵 ========"
+          grep -F 'MFMT|' /tmp/smoke.log || true
+          echo "======== 崩溃点（含 backtrace） ========"
+          grep -E 'CRASH sig=|崩了' /tmp/smoke.log || true
+          set +e
+          SH_PASS=$(grep -F 'MFMT|mode=' /tmp/smoke.log | grep -E 'mode=(busybox-sh|busybox-ash-colon|busybox-sh-exit0|busybox-sh-i|oneshot-sh|stream-sh)' | grep -c 'ok=1')
+          set -e
+          echo "sh 类模式通过数=${SH_PASS:-0}"
+          if [ "${SH_PASS:-0}" -gt 0 ]; then
+            echo "解释器这条路通了"
             exit 0
           fi
-          echo "三种方式都没跑通，看上面日志"
+          echo "sh 仍然全炸 —— 看上面 CRASH 的 backtrace"
           exit 1
 
       - name: 留存日志

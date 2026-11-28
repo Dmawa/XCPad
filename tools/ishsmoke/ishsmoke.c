@@ -1,27 +1,53 @@
-/* iSH 内核接入探针（XCPad 路线 B 的第一道门）
+/* iSH 内核接入探针 v2（XCPad 路线 B）
+ *
+ * v1 只知道「signal 5」，不知道 trap 在哪一行 —— 这版先修可观测性：
+ *   1) 崩溃时打印 backtrace（execinfo），直接指到 iSH 内部的函数；
+ *   2) 任何模式都能加 @tty 后缀（分配到 pty），因为 ash 启动就摸进程组/tty，
+ *      没 tty 时的行为和 iSH App 里（终端）根本不是一条路；
+ *   3) 把「解释器」继续往下切：ash -c ':' / sh -c 'exit 0' / sh -i，
+ *      判断是初始化就炸、还是带 I/O 才炸。
  *
  * 用法：
- *   ishsmoke <fakefs 根目录> oneshot-echo   # /bin/echo hi，run_oneshot
- *   ishsmoke <fakefs 根目录> oneshot-sh     # /bin/sh -c "echo SMOKE-OK; uname -a"，run_oneshot
- *   ishsmoke <fakefs 根目录> stream-sh      # 同上，但走 spawn + session_read 流式
+ *   ishsmoke <fakefs 根> <mode>[@tty]
+ *   mode: oneshot-echo busybox-true busybox-ls busybox-sh busybox-ash-colon
+ *         busybox-sh-exit0 busybox-sh-i oneshot-sh stream-sh
  *
- * 全部不缓冲、每步先打一行，崩溃时能看出卡在哪。
- * 编译见 .github/workflows/ish-smoke.yml。
+ * 结果行统一成：MFMT|mode=..|tty=..|rc=..|exit=..|sig=..|to=..|ok=..
  */
 
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#if defined(__has_include)
+#  if __has_include(<execinfo.h>)
+#    include <execinfo.h>
+#    define HAVE_BT 1
+#  endif
+#endif
+#ifndef HAVE_BT
+#  define HAVE_BT 0
+#endif
 
 #include "ishembed.h"
 
 static const char *g_step = "start";
 
 static void on_crash(int sig) {
-    char buf[256];
-    snprintf(buf, sizeof(buf), "\nISH-SMOKE 崩了：signal %d，最后一步=%s\n", sig, g_step);
-    write(2, buf, strlen(buf));
+    char buf[192];
+    int n = snprintf(buf, sizeof buf, "\n===== CRASH sig=%d step=%s =====\n", sig, g_step);
+    if (n > 0) {
+        write(2, buf, (size_t)n);
+    }
+#if HAVE_BT
+    void *bt[64];
+    int frames = backtrace(bt, 64);
+    backtrace_symbols_fd(bt, frames, 2);
+#endif
+    const char *end = "===== CRASH-END =====\n";
+    write(2, end, strlen(end));
     _exit(70 + (sig & 0x3f));
 }
 
@@ -52,10 +78,61 @@ int main(int argc, char **argv) {
     signal(SIGABRT, on_crash);
     signal(SIGILL, on_crash);
     signal(SIGBUS, on_crash);
+    signal(SIGFPE, on_crash);
 
     const char *root = (argc > 1) ? argv[1] : "fs";
-    const char *mode = (argc > 2) ? argv[2] : "oneshot-sh";
-    printf("ishsmoke: rootfs=%s mode=%s\n", root, mode);
+    const char *raw = (argc > 2) ? argv[2] : "oneshot-sh";
+
+    /* 拆 mode@tty */
+    char modebuf[128];
+    snprintf(modebuf, sizeof modebuf, "%s", raw);
+    int use_tty = 0;
+    char *at = strchr(modebuf, '@');
+    if (at) {
+        *at = '\0';
+        if (strstr(at + 1, "tty")) {
+            use_tty = 1;
+        }
+    }
+    const char *mode = modebuf;
+
+    printf("ishsmoke v2: rootfs=%s mode=%s tty=%d bt=%d\n", root, mode, use_tty, HAVE_BT);
+
+    static const char *av_echo[] = {"/bin/echo", "hi", NULL};
+    static const char *av_sh[] = {
+        "/bin/sh", "-c",
+        "echo SMOKE-OK; uname -a; echo -n 'musl: '; ls /lib/ld-musl-aarch64.so.1 2>/dev/null || echo none",
+        NULL
+    };
+    static const char *av_bb_true[] = {"/bin/busybox", "true", NULL};
+    static const char *av_bb_ls[] = {"/bin/busybox", "ls", "/", NULL};
+    static const char *av_bb_sh[] = {"/bin/busybox", "sh", "-c", "echo SMOKE-OK", NULL};
+    static const char *av_bb_ash_colon[] = {"/bin/busybox", "ash", "-c", ":", NULL};
+    static const char *av_bb_sh_exit0[] = {"/bin/busybox", "sh", "-c", "exit 0", NULL};
+    static const char *av_bb_sh_i[] = {"/bin/busybox", "sh", "-i", NULL};
+
+    const char *const *cmd_argv = av_sh;
+    uint32_t timeout_ms = 30000;
+    if (!strcmp(mode, "oneshot-echo")) {
+        cmd_argv = av_echo;
+    } else if (!strcmp(mode, "busybox-true")) {
+        cmd_argv = av_bb_true;
+    } else if (!strcmp(mode, "busybox-ls")) {
+        cmd_argv = av_bb_ls;
+    } else if (!strcmp(mode, "busybox-sh")) {
+        cmd_argv = av_bb_sh;
+    } else if (!strcmp(mode, "busybox-ash-colon")) {
+        cmd_argv = av_bb_ash_colon;
+    } else if (!strcmp(mode, "busybox-sh-exit0")) {
+        cmd_argv = av_bb_sh_exit0;
+    } else if (!strcmp(mode, "busybox-sh-i")) {
+        cmd_argv = av_bb_sh_i;
+        timeout_ms = 8000;   /* -i 会一直读 stdin，只关心它是「炸」还是「等」 */
+    } else if (!strcmp(mode, "oneshot-sh")) {
+        cmd_argv = av_sh;
+    }
+
+    int is_stream = !strcmp(mode, "stream-sh");
 
     ish_embed_boot_opts_t boot;
     memset(&boot, 0, sizeof(boot));
@@ -70,49 +147,32 @@ int main(int argc, char **argv) {
     int rc = ish_embed_boot(&boot, &inst);
     if (rc != ISH_OK) {
         printf("BOOT-FAIL rc=%d (%s)\n", rc, ish_embed_strerror(rc));
+        printf("MFMT|mode=%s|tty=%d|rc=%d|exit=-1|sig=0|to=0|ok=0\n", mode, use_tty, rc);
         return 10;
     }
     printf("BOOT-OK\n");
-
-    static const char *av_echo[] = {"/bin/echo", "hi", NULL};
-    static const char *av_sh[] = {
-        "/bin/sh", "-c",
-        "echo SMOKE-OK; uname -a; echo -n 'musl: '; ls /lib/ld-musl-aarch64.so.1 2>/dev/null || echo none",
-        NULL
-    };
-    static const char *av_bb_true[] = {"/bin/busybox", "true", NULL};
-    static const char *av_bb_ls[] = {"/bin/busybox", "ls", "/", NULL};
-    static const char *av_bb_sh[] = {"/bin/busybox", "sh", "-c", "echo SMOKE-OK", NULL};
-
-    const char *const *cmd_argv;
-    if (!strcmp(mode, "oneshot-echo")) {
-        cmd_argv = av_echo;
-    } else if (!strcmp(mode, "busybox-true")) {
-        cmd_argv = av_bb_true;
-    } else if (!strcmp(mode, "busybox-ls")) {
-        cmd_argv = av_bb_ls;
-    } else if (!strcmp(mode, "busybox-sh")) {
-        cmd_argv = av_bb_sh;
-    } else {
-        cmd_argv = av_sh;
-    }
 
     ish_embed_spawn_opts_t sp;
     memset(&sp, 0, sizeof(sp));
     sp.argv = cmd_argv;
     sp.cwd = "/";
     sp.envp = NULL;
-    sp.allocate_tty = 0;
+    sp.allocate_tty = use_tty;
     sp.merge_stderr_into_stdout = 1;
-    sp.timeout_ms = 120000;
+    sp.timeout_ms = timeout_ms;
     sp.chroot_path = NULL;
+    if (use_tty) {
+        sp.init_rows = 40;
+        sp.init_cols = 120;
+    }
 
-    if (strcmp(mode, "stream-sh") == 0) {
+    if (is_stream) {
         ish_embed_session_t *sess = NULL;
         step("spawn");
         rc = ish_embed_spawn(inst, &sp, &sess);
         if (rc != ISH_OK) {
             printf("SPAWN-FAIL rc=%d (%s)\n", rc, ish_embed_strerror(rc));
+            printf("MFMT|mode=%s|tty=%d|rc=%d|exit=-1|sig=0|to=0|ok=0\n", mode, use_tty, rc);
             ish_embed_shutdown(inst, 1000);
             return 11;
         }
@@ -124,8 +184,7 @@ int main(int argc, char **argv) {
             int kind = 0;
             uint64_t seq = 0;
             int32_t ec = 0, sg = 0;
-            rc = ish_embed_session_read(sess, 1000, &buf, &len, &kind, &seq,
-                                        &ec, &sg);
+            rc = ish_embed_session_read(sess, 1000, &buf, &len, &kind, &seq, &ec, &sg);
             if (rc != ISH_OK) {
                 printf("READ-FAIL rc=%d (%s)\n", rc, ish_embed_strerror(rc));
                 break;
@@ -142,12 +201,16 @@ int main(int argc, char **argv) {
                 ish_embed_free(buf);
             }
         }
+        step("session_close");
         ish_embed_session_close(sess);
         step("shutdown");
         ish_embed_shutdown(inst, 2000);
+        int ok = (exited && code == 0 && sig == 0);
         printf("stream: exited=%d exit=%d signal=%d\n", exited, code, sig);
-        printf(exited && code == 0 ? "SMOKE-PASS\n" : "SMOKE-FAIL\n");
-        return (exited && code == 0) ? 0 : 12;
+        printf("MFMT|mode=%s|tty=%d|rc=0|exit=%d|sig=%d|to=%d|ok=%d\n",
+               mode, use_tty, code, sig, exited ? 0 : 1, ok);
+        printf(ok ? "SMOKE-PASS\n" : "SMOKE-FAIL\n");
+        return ok ? 0 : 12;
     }
 
     ish_embed_oneshot_result_t res;
@@ -156,14 +219,15 @@ int main(int argc, char **argv) {
     rc = ish_embed_run_oneshot(inst, &sp, &res);
     if (rc != ISH_OK) {
         printf("ONESHOT-FAIL rc=%d (%s)\n", rc, ish_embed_strerror(rc));
+        printf("MFMT|mode=%s|tty=%d|rc=%d|exit=-1|sig=0|to=0|ok=0\n", mode, use_tty, rc);
         ish_embed_shutdown(inst, 1000);
         return 11;
     }
+    step("show");
     show("stdout", res.stdout_buf, res.stdout_len);
     show("stderr", res.stderr_buf, res.stderr_len);
     printf("oneshot: exit=%d signal=%d timeout=%d\n", res.exit_code, res.signal, res.timed_out);
 
-    /* 只看退出状态：哪个 applet 能正常退，就说明它那套 syscall 走通了 */
     int ok = (res.exit_code == 0 && res.signal == 0);
     if (res.stdout_buf) {
         ish_embed_free(res.stdout_buf);
@@ -173,6 +237,8 @@ int main(int argc, char **argv) {
     }
     step("shutdown");
     ish_embed_shutdown(inst, 2000);
-    printf(ok && res.exit_code == 0 ? "SMOKE-PASS\n" : "SMOKE-FAIL\n");
-    return (ok && res.exit_code == 0) ? 0 : 12;
+    printf("MFMT|mode=%s|tty=%d|rc=0|exit=%d|sig=%d|to=%d|ok=%d\n",
+           mode, use_tty, res.exit_code, res.signal, res.timed_out, ok);
+    printf(ok ? "SMOKE-PASS\n" : "SMOKE-FAIL\n");
+    return ok ? 0 : 12;
 }
