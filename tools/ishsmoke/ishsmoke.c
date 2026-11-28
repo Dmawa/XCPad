@@ -214,6 +214,98 @@ static int push_file(ish_embed_instance_t *inst, const char *host_path, const ch
     return 0;
 }
 
+/* 一次会话推多个宿主文件进 guest：脚本用 head -c 精确切分。
+ * 为什么不用 push_file 逐个推：同一个进程里 spawn 四五次之后，
+ * ish_embed_spawn → build_spawn_payload 会 SIGSEGV（实测），所以次数要省着用。 */
+static int push_files(ish_embed_instance_t *inst, const char **host_paths,
+                      const char **guest_paths, int n) {
+    char script[2048];
+    size_t off = 0;
+    size_t sizes[8];
+    if (n > 8) {
+        return -1;
+    }
+    off += (size_t)snprintf(script + off, sizeof script - off, "mkdir -p /tmp /usr/local/bin;\n");
+    for (int i = 0; i < n; i++) {
+        FILE *fp = fopen(host_paths[i], "rb");
+        if (!fp) {
+            printf("PUSH-OPEN-FAIL %s\n", host_paths[i]);
+            return -1;
+        }
+        fseek(fp, 0, SEEK_END);
+        long sz = ftell(fp);
+        fclose(fp);
+        if (sz <= 0) {
+            return -1;
+        }
+        sizes[i] = (size_t)sz;
+        off += (size_t)snprintf(script + off, sizeof script - off,
+                                "head -c %zu > %s\n", sizes[i], guest_paths[i]);
+    }
+
+    ish_embed_spawn_opts_t sp;
+    memset(&sp, 0, sizeof sp);
+    static const char *av[3];
+    av[0] = "/bin/sh";
+    av[1] = "-c";
+    av[2] = script;
+    sp.argv = av;
+    sp.cwd = "/";
+    sp.allocate_tty = 0;
+    sp.merge_stderr_into_stdout = 1;
+    sp.timeout_ms = 900000;
+
+    ish_embed_session_t *sess = NULL;
+    int rc = ish_embed_spawn(inst, &sp, &sess);
+    if (rc != ISH_OK) {
+        printf("PUSH-SPAWN-FAIL rc=%d\n", rc);
+        return rc;
+    }
+    static uint8_t chunk[65536];
+    for (int i = 0; i < n; i++) {
+        FILE *fp = fopen(host_paths[i], "rb");
+        if (!fp) {
+            break;
+        }
+        size_t sent = 0;
+        for (;;) {
+            size_t got = fread(chunk, 1, sizeof chunk, fp);
+            if (got == 0) {
+                break;
+            }
+            if (ish_embed_session_write(sess, chunk, got) != ISH_OK) {
+                printf("PUSH-WRITE-FAIL after %zu\n", sent);
+                break;
+            }
+            sent += got;
+        }
+        fclose(fp);
+        printf("PUSH-SENT %zu -> %s\n", sent, guest_paths[i]);
+    }
+    ish_embed_session_close_stdin(sess);
+
+    for (int i = 0; i < 300; i++) {
+        uint8_t *buf = NULL;
+        size_t len = 0;
+        int kind = 0;
+        uint64_t seq = 0;
+        int32_t ec = 0, sg = 0;
+        rc = ish_embed_session_read(sess, 3000, &buf, &len, &kind, &seq, &ec, &sg);
+        if (buf) {
+            ish_embed_free(buf);
+        }
+        if (rc != ISH_OK) {
+            break;
+        }
+        if (kind == 3) {
+            printf("PUSH-EXIT exit=%d signal=%d\n", ec, sg);
+            break;
+        }
+    }
+    ish_embed_session_close(sess);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -485,8 +577,6 @@ int main(int argc, char **argv) {
     printf("BOOT-OK\n");
     printf("TIME boot_ms=%.0f\n", tm_boot1 - tm_boot0);
 
-    /* 打包用：把工具链装进 fakefs，产出「已预置」的 rootfs 直接塞进 IPA
-     （照参考包 TheosLab 的做法：运行时不再装任何东西） */
     if (!strcmp(mode, "provision")) {
         const char *sdk_path = (argc > 3) ? argv[3] : NULL;
         const char *ldid_path = (argc > 4) ? argv[4] : NULL;
@@ -497,22 +587,20 @@ int main(int argc, char **argv) {
             ish_embed_shutdown(inst, 1000);
             return 13;
         }
-
+        /* 全流程只开 3 次会话：同一进程里第 5 次 ish_embed_spawn 会 SIGSEGV（实测在 build_spawn_payload） */
         int bad = 0;
-        /* 拆成两批装：一次拉 400MB+ 容易把 iSH 的 JIT 页顶崩（实测第 74 秒 SIGSEGV 在 jit_crash_handler） */
         bad |= run_script(inst,
             "apk add --no-cache clang17 clang17-libs clang17-headers lld lld-libs llvm17-libs "
-            "2>&1 | tail -6; apk cache clean 2>/dev/null; echo BATCH-1-DONE",
-            "apk-1", 900000);
+            "2>&1 | tail -4; apk cache clean 2>/dev/null; echo BATCH-1-DONE; "
+            "apk add --no-cache make binutils zip xz 2>&1 | tail -4; "
+            "apk cache clean 2>/dev/null; echo BATCH-2-DONE",
+            "apk", 1200000);
         if (bad == 0) {
-            bad |= run_script(inst,
-                "apk add --no-cache make binutils zip xz 2>&1 | tail -6; "
-                "apk cache clean 2>/dev/null; echo BATCH-2-DONE",
-                "apk-2", 600000);
+            const char *hosts[2] = { sdk_path, ldid_path };
+            const char *guests[2] = { "/tmp/sdk.tar.xz", "/tmp/ldid" };
+            bad |= push_files(inst, hosts, guests, 2);
         }
         if (bad == 0) {
-            push_file(inst, sdk_path, "cat > /tmp/sdk.tar.xz");
-            push_file(inst, ldid_path, "cat > /tmp/ldid");
             bad |= run_script(inst,
                 "set -e; "
                 "mkdir -p /opt/sdk /opt/xcpad/bin /usr/local/bin; "
@@ -526,7 +614,7 @@ int main(int argc, char **argv) {
                 "touch /opt/.xcpad-ready; "
                 "echo PROVISION-OK; "
                 "/opt/xcpad/bin/clang --version | head -2",
-                "finalize", 600000);
+                "finalize", 900000);
         }
         ish_embed_shutdown(inst, 3000);
         printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
