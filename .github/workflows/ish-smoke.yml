@@ -37,10 +37,12 @@ jobs:
       - name: 把 Alpine 包离线塞进 fakefs
         run: |
           set -x
-          # guest 里没有可用网络，所以 musl-dev（头文件+crt）、tcc（编译器）、make
+          # guest 里没有可用网络，所以 musl-dev（头文件+crt）、gcc（Alpine 里确定有）、make
           # 都在 host 侧下好、解进 rootfs，guest 里直接就能用
-          python3 tools/ishsmoke/alpine_pkgs.py /tmp/rootfs/fs musl-dev tcc make
-          ls -l /tmp/rootfs/fs/usr/bin/tcc /tmp/rootfs/fs/usr/include/stdio.h || true
+          python3 tools/ishsmoke/alpine_pkgs.py --grep clang || true
+          python3 tools/ishsmoke/alpine_pkgs.py /tmp/rootfs/fs musl-dev gcc make
+          ls -l /tmp/rootfs/fs/usr/bin/gcc /tmp/rootfs/fs/usr/include/stdio.h || true
+          du -sh /tmp/rootfs/fs
           du -sh /tmp/rootfs
 
       - name: 编 smoke（ios-arm64-simulator 切片，带 backtrace 符号）
@@ -78,7 +80,7 @@ jobs:
           # @tty 暂不进矩阵：allocate_tty=1 的 run_oneshot 会挂在 pty 上（已确认），
           # 探针自带 alarm(120) 兜底，取消注释即可单独复核
           # ash-colon / sh-exit0 / sh -i 已经验过，日常不再跑，省时间
-          MODES="oneshot-echo busybox-sh oneshot-sh busybox-uname guest-probe tcc-hello net-check stream-sh"
+          MODES="oneshot-echo busybox-sh oneshot-sh guest-probe gcc-hello tcc-hello net-check stream-sh"
           set +e
           : > /tmp/smoke.log
           for mode in $MODES; do

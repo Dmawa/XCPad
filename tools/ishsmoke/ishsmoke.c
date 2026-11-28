@@ -156,7 +156,18 @@ int main(int argc, char **argv) {
     static const char *av_bb_sh_exit0[] = {"/bin/busybox", "sh", "-c", "exit 0", NULL};
     static const char *av_bb_sh_i[] = {"/bin/busybox", "sh", "-i", NULL};
     static const char *av_bb_uname[] = {"/bin/busybox", "uname", "-a", NULL};
-    /* 真正的门：guest 里能不能编出一个程序、跑起来、花多久 */
+    /* 真正的门：guest 里能不能编出一个程序、跑起来、花多久（gcc 是确定存在的，tcc 视版本） */
+    static const char *av_gcc_hello[] = {
+        "/bin/sh", "-c",
+        "mkdir -p /tmp/h && "
+        "printf '#include <stdio.h>\nint main(void){puts(\"HELLO-FROM-GUEST\");return 0;}\n' > /tmp/h/a.c && "
+        "echo '--- src ---'; cat /tmp/h/a.c; "
+        "echo '--- gcc ---'; (gcc --version 2>&1 | head -2) || echo 'no gcc'; "
+        "echo '--- build ---'; (gcc -O0 -o /tmp/h/a /tmp/h/a.c && echo BUILD-OK) || echo BUILD-FAIL; "
+        "echo '--- run ---'; /tmp/h/a || echo RUN-FAIL; "
+        "echo '--- tools ---'; ls /usr/bin | grep -E 'gcc|^cc$|clang|ld$' | head -10",
+        NULL
+    };
     static const char *av_tcc_hello[] = {
         "/bin/sh", "-c",
         "mkdir -p /tmp/h && "
@@ -201,6 +212,9 @@ int main(int argc, char **argv) {
         cmd_argv = av_bb_uname;
     } else if (!strcmp(mode, "guest-probe")) {
         cmd_argv = av_guest_probe;
+    } else if (!strcmp(mode, "gcc-hello")) {
+        cmd_argv = av_gcc_hello;
+        timeout_ms = 90000;
     } else if (!strcmp(mode, "tcc-hello")) {
         cmd_argv = av_tcc_hello;
     } else if (!strcmp(mode, "net-check")) {

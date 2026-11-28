@@ -71,7 +71,7 @@ def resolve(wanted, indexes):
             if name in idx:
                 rec = idx[name]
                 break
-        if rec is None:
+        if rec is None or "F" not in rec:
             missing.append(name)
             continue
         picked.append(rec)
@@ -104,8 +104,17 @@ def main():
     if len(sys.argv) < 2:
         sys.stderr.write(__doc__)
         return 2
+
+    # 调试用：只打印索引里匹配的名字（CI 里一眼看清某类包到底叫什么）
+    if sys.argv[1] == "--grep":
+        needle = sys.argv[2].lower()
+        indexes = [load_index(repo) for repo in REPOS]
+        names = sorted({n for idx in indexes for n in idx if needle in n.lower()})
+        print("匹配 %r 的包（%d）：%s" % (needle, len(names), " ".join(names[:80])))
+        return 0
+
     root = sys.argv[1]
-    wanted = sys.argv[2:] or ["musl-dev", "tcc"]
+    wanted = sys.argv[2:] or ["musl-dev", "gcc"]
     indexes = [load_index(repo) for repo in REPOS]
     print("索引：%d 个包 / %d 个仓库" % (sum(len(i) for i in indexes), len(indexes)))
     picked, missing = resolve(wanted, indexes)
@@ -114,6 +123,7 @@ def main():
     for rec in picked:
         install(rec, root)
     print("完成：%s" % " ".join("%s-%s" % (r["P"], r["V"]) for r in picked))
+    print("提示：想确认某类包叫什么，跑 python3 alpine_pkgs.py --grep clang")
     return 0
 
 
