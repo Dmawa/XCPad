@@ -51,7 +51,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.22-route";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.23-welcome";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -2735,6 +2735,221 @@ static BOOL XCNameOK(NSString *s) {
 // ---------------------------------------------------------------------------
 // 主界面
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 启动欢迎窗（照 Xcode 的 Welcome to Xcode）
+//   左边：App 图标 + Xcode / 版本号 + 新建 / 克隆 / 打开
+//   右边：最近项目（蓝文件夹 + 名字 + 路径），第一条选中态高亮
+// ---------------------------------------------------------------------------
+static NSArray<NSString *> *XCRecents(void) {
+    NSArray *a = [[NSUserDefaults standardUserDefaults] arrayForKey:@"XCRecentProjects"];
+    return [a isKindOfClass:[NSArray class]] ? a : @[];
+}
+
+static void XCAddRecent(NSString *dir) {
+    if (!dir.length) return;
+    NSMutableArray *a = [NSMutableArray arrayWithArray:XCRecents()];
+    [a removeObject:dir];
+    [a insertObject:dir atIndex:0];
+    while (a.count > 8) [a removeLastObject];
+    [[NSUserDefaults standardUserDefaults] setObject:a forKey:@"XCRecentProjects"];
+}
+
+@interface XCWelcomeView : UIView
+@property (nonatomic, copy) void (^onNew)(void);
+@property (nonatomic, copy) void (^onClone)(void);
+@property (nonatomic, copy) void (^onOpen)(void);
+@property (nonatomic, copy) void (^onPick)(NSString *dir);
+@property (nonatomic, strong) UIView *panel;
+@property (nonatomic, strong) UIView *left;
+@property (nonatomic, strong) UIView *right;
+@property (nonatomic, strong) NSMutableArray<UIView *> *rows;
+@property (nonatomic, copy) NSArray<NSString *> *recentDirs;
+- (void)updateRecents:(NSArray<NSString *> *)dirs;
+@end
+
+@implementation XCWelcomeView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.backgroundColor = [UIColor clearColor];
+    self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.rows = [NSMutableArray array];
+
+    self.panel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    self.panel.backgroundColor = [UIColor colorWithRed:0.129 green:0.129 blue:0.145 alpha:0.97];
+    self.panel.layer.cornerRadius = 12;
+    self.panel.layer.borderWidth = 0.5;
+    self.panel.layer.borderColor = XCLine().CGColor;
+    [self addSubview:self.panel];
+
+    self.left = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    [self.panel addSubview:self.left];
+    self.right = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    [self.panel addSubview:self.right];
+
+    // ---- 左：图标 ----
+    UIView *iconBox = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    iconBox.tag = 8001;
+    iconBox.backgroundColor = [UIColor colorWithRed:0.184 green:0.435 blue:0.816 alpha:1.0];
+    iconBox.layer.cornerRadius = 22;
+    iconBox.clipsToBounds = YES;
+    [self.left addSubview:iconBox];
+    UIImageView *hammer = [[UIImageView alloc] initWithImage:XCSym(@"hammer.fill", 44, [UIColor whiteColor])];
+    hammer.tag = 8002;
+    hammer.contentMode = UIViewContentModeCenter;
+    [iconBox addSubview:hammer];
+
+    UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    t.tag = 8003;
+    t.text = @"Xcode";
+    t.font = [UIFont systemFontOfSize:25 weight:UIFontWeightSemibold];
+    t.textColor = XCText();
+    t.textAlignment = NSTextAlignmentCenter;
+    [self.left addSubview:t];
+
+    UILabel *v = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    v.tag = 8004;
+    v.text = @"版本 26.2   ·   XCPad v0.23-welcome";
+    v.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+    v.textColor = XCDim();
+    v.textAlignment = NSTextAlignmentCenter;
+    [self.left addSubview:v];
+
+    NSArray *acts = @[@[@"新建项目…", @"plus.square"],
+                      @[@"克隆 Git 仓库…", @"icloud.and.arrow.down"],
+                      @[@"打开现有项目…", @"folder"]];
+    NSArray *sels = @[@"tapNew", @"tapClone", @"tapOpen"];
+    for (NSUInteger i = 0; i < acts.count; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.tag = 8100 + (NSInteger)i;
+        b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        b.imageEdgeInsets = UIEdgeInsetsMake(0, 22, 0, 0);
+        b.titleEdgeInsets = UIEdgeInsetsMake(0, 32, 0, 0);
+        [b setImage:XCSym(acts[i][1], 15, XCText()) forState:UIControlStateNormal];
+        [b setTitle:acts[i][0] forState:UIControlStateNormal];
+        [b setTitleColor:XCText() forState:UIControlStateNormal];
+        [b setTitleColor:XCAccent() forState:UIControlStateHighlighted];
+        b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+        [b addTarget:self action:NSSelectorFromString(sels[i]) forControlEvents:UIControlEventTouchUpInside];
+        [self.left addSubview:b];
+        [self.rows addObject:b];
+    }
+
+    UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    hdr.tag = 8005;
+    hdr.text = @"最近项目";
+    hdr.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+    hdr.textColor = XCDim2();
+    [self.right addSubview:hdr];
+
+    return self;
+}
+
+- (void)tapNew { if (self.onNew) self.onNew(); }
+- (void)tapClone { if (self.onClone) self.onClone(); }
+- (void)tapOpen { if (self.onOpen) self.onOpen(); }
+
+- (void)updateRecents:(NSArray<NSString *> *)dirs {
+    if (self.recentDirs && [self.recentDirs isEqualToArray:dirs]) return;
+    self.recentDirs = dirs ?: @[];
+    for (UIView *v in [self.right subviews]) {
+        if (v.tag >= 8200) [v removeFromSuperview];
+    }
+    for (NSUInteger i = 0; i < self.recentDirs.count; i++) {
+        NSString *dir = self.recentDirs[i];
+        UIControl *row = [[UIControl alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+        row.tag = 8200 + (NSInteger)i;
+        row.backgroundColor = (i == 0) ? XCSel() : [UIColor clearColor];
+        row.layer.cornerRadius = 6;
+        row.clipsToBounds = YES;
+        [row addTarget:self action:@selector(tapRow:) forControlEvents:UIControlEventTouchUpInside];
+
+        UIImageView *ic = [[UIImageView alloc] initWithImage:XCSym(@"folder.fill", 17, XCAccent())];
+        ic.contentMode = UIViewContentModeCenter;
+        ic.tag = 1;
+        [row addSubview:ic];
+
+        UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+        name.tag = 2;
+        name.text = [dir lastPathComponent];
+        name.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+        name.textColor = XCText();
+        [row addSubview:name];
+
+        UILabel *path = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+        path.tag = 3;
+        path.text = dir;
+        path.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightRegular];
+        path.textColor = XCDim2();
+        [row addSubview:path];
+
+        [self.right addSubview:row];
+    }
+    [self setNeedsLayout];
+}
+
+- (void)tapRow:(UIControl *)row {
+    NSInteger i = row.tag - 8200;
+    if (i < 0 || (NSUInteger)i >= self.recentDirs.count) return;
+    if (self.onPick) self.onPick(self.recentDirs[(NSUInteger)i]);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = MIN(self.bounds.size.width - 60.0, 780.0);
+    CGFloat H = MIN(self.bounds.size.height - 60.0, 440.0);
+    if (W < 320) W = self.bounds.size.width - 24.0;
+    if (H < 240) H = self.bounds.size.height - 24.0;
+    self.panel.frame = CGRectMake(floor((self.bounds.size.width - W) / 2.0),
+                                  floor((self.bounds.size.height - H) / 2.0), W, H);
+
+    CGFloat lw = floor(W * 0.44);
+    self.left.frame = CGRectMake(0, 0, lw, H);
+    self.right.frame = CGRectMake(lw, 0, W - lw, H);
+
+    UIView *line = [self.panel viewWithTag:8010];
+    if (!line) {
+        line = XCHairline(XCLine());
+        line.tag = 8010;
+        [self.panel addSubview:line];
+    }
+    line.frame = CGRectMake(lw, 0, 0.5, H);
+
+    UIView *iconBox = [self.left viewWithTag:8001];
+    iconBox.frame = CGRectMake(floor((lw - 92) / 2.0), 56, 92, 92);
+    UIImageView *hammer = (UIImageView *)[iconBox viewWithTag:8002];
+    hammer.frame = iconBox.bounds;
+
+    UILabel *t = (UILabel *)[self.left viewWithTag:8003];
+    t.frame = CGRectMake(0, 160, lw, 30);
+    UILabel *v = (UILabel *)[self.left viewWithTag:8004];
+    v.frame = CGRectMake(0, 192, lw, 18);
+
+    for (NSUInteger i = 0; i < 3; i++) {
+        UIView *b = [self.left viewWithTag:8100 + (NSInteger)i];
+        b.frame = CGRectMake(0, H - 150 + i * 38.0, lw, 34);
+    }
+
+    UILabel *hdr = (UILabel *)[self.right viewWithTag:8005];
+    hdr.frame = CGRectMake(18, 16, self.right.bounds.size.width - 36, 16);
+
+    CGFloat y = 40;
+    for (NSUInteger i = 0; i < self.recentDirs.count; i++) {
+        UIControl *row = (UIControl *)[self.right viewWithTag:8200 + (NSInteger)i];
+        row.frame = CGRectMake(8, y, self.right.bounds.size.width - 16, 46);
+        UIImageView *ic = (UIImageView *)[row viewWithTag:1];
+        ic.frame = CGRectMake(10, 13, 20, 20);
+        UILabel *name = (UILabel *)[row viewWithTag:2];
+        name.frame = CGRectMake(38, 7, row.bounds.size.width - 50, 17);
+        UILabel *path = (UILabel *)[row viewWithTag:3];
+        path.frame = CGRectMake(38, 24, row.bounds.size.width - 50, 13);
+        y += 50;
+    }
+}
+
+@end
+
 @interface XCRootController : UIViewController <UITableViewDataSource, UITableViewDelegate,
                                                 UITextViewDelegate, UIScrollViewDelegate,
                                                 UITextFieldDelegate>
@@ -2749,6 +2964,7 @@ static BOOL XCNameOK(NSString *s) {
 @property (nonatomic, assign) BOOL compVisible;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *btns;
 @property (nonatomic, assign) NSInteger listMotion;  // +1 进目录 / -1 上级，决定左栏滑入方向
+@property (nonatomic, strong) XCWelcomeView *welcome;   // 启动欢迎窗
 @property (nonatomic, strong) UITableView *list;
 @property (nonatomic, strong) UITextView *editor;
 @property (nonatomic, strong) XCGutterView *gutter;
@@ -3222,6 +3438,37 @@ static BOOL XCNameOK(NSString *s) {
     // 后加的视图会盖住先加的：空状态和补全弹窗必须提到最上层，
     // 否则编辑器（有自己的底色）把它们整个挡住
     [self.view bringSubviewToFront:self.emptyView];
+
+    // 欢迎窗：盖在编辑区上；有打开的文件就藏起来
+    if (!self.welcome) {
+        self.welcome = [[XCWelcomeView alloc] initWithFrame:self.emptyView.frame];
+        __weak typeof(self) ws = self;
+        self.welcome.onNew = ^{ [ws onNew]; };
+        self.welcome.onClone = ^{
+            __strong typeof(ws) s = ws;
+            if (s) [s alertTitle:@"克隆 Git 仓库" message:@"这台设备上先 git clone 到 XCPad 目录，再用「打开现有项目…」；App 内直连网络克隆下一版再加。"];
+        };
+        self.welcome.onOpen = ^{
+            __strong typeof(ws) s = ws;
+            if (!s) return;
+            s.listDir = XCRootDir;
+            [s reloadList];
+            s.welcome.hidden = YES;
+        };
+        self.welcome.onPick = ^(NSString *dir) {
+            __strong typeof(ws) s = ws;
+            if (!s || !dir.length) return;
+            s.listDir = dir;
+            [s reloadList];
+            s.welcome.hidden = YES;
+            [s flash:[NSString stringWithFormat:@"已打开 %@", [dir lastPathComponent]]];
+        };
+        [self.view addSubview:self.welcome];
+    }
+    self.welcome.frame = self.emptyView.frame;
+    [self.view bringSubviewToFront:self.welcome];
+    self.welcome.hidden = (self.openFile.length > 0);
+    [self.welcome updateRecents:XCRecents()];
     [self.view bringSubviewToFront:self.compBox];
 
     [self reloadList];
@@ -3892,6 +4139,8 @@ static BOOL XCNameOK(NSString *s) {
     }
     self.openFile = path;
     self.projectRoot = [self projectRootFor:path];
+    XCAddRecent(self.projectRoot);
+    self.welcome.hidden = YES;
     self.editor.text = txt;
     self.editor.contentOffset = CGPointMake(0, 0);
     self.dirty = NO;
