@@ -6,6 +6,7 @@
 @interface XCIBuildRunner ()
 - (BOOL)extractTar:(NSString *)tarPath
               into:(NSString *)destDir
+          progress:(void (^_Nullable)(NSString *line))progress
              error:(NSError *_Nullable *_Nullable)err;
 @end
 
@@ -28,6 +29,21 @@ static const unsigned long long kMaxTotalBytes = 24ull * 1024 * 1024;  // 一次
 - (nullable NSString *)prepareRootfsWithBundleRoot:(NSString *)bundleRoot
                                      containerRoot:(NSString *)containerRoot
                                             reason:(NSString *_Nullable *_Nullable)reason {
+    return [self prepareRootfsWithBundleRoot:bundleRoot
+                               containerRoot:containerRoot
+                                    progress:nil
+                                      reason:reason];
+}
+
+- (nullable NSString *)prepareRootfsWithBundleRoot:(NSString *)bundleRoot
+                                     containerRoot:(NSString *)containerRoot
+                                         progress:(void (^_Nullable)(NSString *line))progress
+                                            reason:(NSString *_Nullable *_Nullable)reason {
+    void (^report)(NSString *) = ^(NSString *line) {
+        if (progress) {
+            dispatch_async(dispatch_get_main_queue(), ^{ progress(line); });
+        }
+    };
     if (containerRoot.length == 0) {
         if (reason) *reason = @"容器根目录是空的";
         return nil;
@@ -47,10 +63,16 @@ static const unsigned long long kMaxTotalBytes = 24ull * 1024 * 1024;  // 一次
         NSString *tmpDir = [containerRoot stringByAppendingPathComponent:@"routeb"];
         [[NSFileManager defaultManager] createDirectoryAtPath:tmpDir
                                 withIntermediateDirectories:YES attributes:nil error:NULL];
-        if (![self extractTar:tarball into:tmpDir error:&terr]) {
+        NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:tarball error:NULL];
+        double mb = [attrs fileSize] / 1048576.0;
+        report([NSString stringWithFormat:@"开始解 rootfs.tar（%.0f MB，首次较慢，之后不再解）…", mb]);
+        double t0 = CFAbsoluteTimeGetCurrent();
+        if (![self extractTar:tarball into:tmpDir progress:report error:&terr]) {
             if (reason) *reason = [NSString stringWithFormat:@"解 rootfs.tar 失败：%@", terr.localizedDescription];
             return nil;
         }
+        double cost = CFAbsoluteTimeGetCurrent() - t0;
+        report([NSString stringWithFormat:@"rootfs.tar 解完，用时 %.1f 秒", cost]);
         if ([[NSFileManager defaultManager] fileExistsAtPath:meta]) {
             return dst;
         }
@@ -100,7 +122,15 @@ static unsigned long long XCIOctal(const uint8_t *field, size_t len) {
     return v;
 }
 
-- (BOOL)extractTar:(NSString *)tarPath into:(NSString *)destDir error:(NSError *_Nullable *_Nullable)err {
+- (BOOL)extractTar:(NSString *)tarPath
+              into:(NSString *)destDir
+          progress:(void (^_Nullable)(NSString *line))progress
+             error:(NSError *_Nullable *_Nullable)err {
+    void (^report)(NSString *) = ^(NSString *line) {
+        if (progress) {
+            dispatch_async(dispatch_get_main_queue(), ^{ progress(line); });
+        }
+    };
     NSFileManager *fm = [NSFileManager defaultManager];
     NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:tarPath];
     if (!fh) {
@@ -110,8 +140,10 @@ static unsigned long long XCIOctal(const uint8_t *field, size_t len) {
     }
     unsigned long long total = [[fm attributesOfItemAtPath:tarPath error:NULL] fileSize];
     unsigned long long pos = 0;
+    double tStart = CFAbsoluteTimeGetCurrent();
     uint8_t hdr[512];
     NSUInteger written = 0;
+    unsigned long long bytesWritten = 0;
 
     while (pos + 512 <= total) {
         NSData *h = [fh readDataOfLength:512];
@@ -177,6 +209,20 @@ static unsigned long long XCIOctal(const uint8_t *field, size_t len) {
             }
             [out closeFile];
             written++;
+            bytesWritten += size;
+            if (written % 400 == 0) {
+                report([NSString stringWithFormat:@"[B] 解包中：%lu 个文件 / %.0f MB",
+                        (unsigned long)written, bytesWritten / 1048576.0]);
+                // 兜底：解包超过 15 分钟就当中断，别让界面永远停在"构建中"
+                if (CFAbsoluteTimeGetCurrent() - tStart > 900) {
+                    report(@"[B] 解包超过 15 分钟，判定失败");
+                    if (err) *err = [NSError errorWithDomain:@"xcpad" code:3
+                                                    userInfo:@{NSLocalizedDescriptionKey : @"解包超时"}];
+                    [out closeFile];
+                    [fh closeFile];
+                    return NO;
+                }
+            }
             // 跳过数据区 512 对齐填充
             unsigned long long pad = (512 - (size % 512)) % 512;
             if (pad) {

@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.31-routeb-tar";                // 认包用，别删
+static NSString *const XCVer      = @"v0.32-routeb-progress";           // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -4851,7 +4851,12 @@ static NSString *const XCStateKey = @"XCPadUIState";
         if (!self2) { return; }
         NSString *reason = nil;
         XCIBuildRunner *runner = [XCIBuildRunner shared];
-        NSString *rootfs = [runner prepareRootfsWithBundleRoot:bundle containerRoot:container reason:&reason];
+        NSString *rootfs = [runner prepareRootfsWithBundleRoot:bundle
+                                               containerRoot:container
+                                                   progress:^(NSString *line) {
+            [weakSelf handleOutputLine:line];
+        }
+                                                     reason:&reason];
         if (!rootfs) {
             [self2 logLine:[NSString stringWithFormat:@"✗ rootfs 准备失败：%@", reason ?: @"原因不明"]
                      color:[UIColor systemRedColor]];
@@ -4859,6 +4864,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
             return;
         }
         [self2 logLine:[NSString stringWithFormat:@"rootfs %@", rootfs] color:XCDim()];
+        [self2 logLine:@"boot 内核中（首次会挂载 fakefs，稍等）…" color:XCDim()];
         if (![runner ensureBooted:rootfs reason:&reason]) {
             [self2 logLine:[NSString stringWithFormat:@"✗ 内核 boot 失败：%@", reason ?: @"原因不明"]
                      color:[UIColor systemRedColor]];

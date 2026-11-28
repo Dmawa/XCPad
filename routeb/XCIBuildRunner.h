@@ -26,6 +26,12 @@ typedef void (^XCIBuildDoneBlock)(int status);
                                      containerRoot:(NSString *)containerRoot
                                             reason:(NSString *_Nullable *_Nullable)reason;
 
+// 带进度的版本：首次解 657MB 的 fs.tar 要几十秒到几分钟，没有进度日志会看起来像卡死。
+- (nullable NSString *)prepareRootfsWithBundleRoot:(NSString *)bundleRoot
+                                     containerRoot:(NSString *)containerRoot
+                                         progress:(void (^_Nullable)(NSString *line))progress
+                                            reason:(NSString *_Nullable *_Nullable)reason;
+
 // 同步 boot（内部会转到后台线程等，不占调用线程的 main queue）。已 boot 过就直接返回 YES。
 - (BOOL)ensureBooted:(NSString *)rootfsPath reason:(NSString *_Nullable *_Nullable)reason;
 
