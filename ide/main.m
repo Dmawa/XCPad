@@ -32,7 +32,7 @@ static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
 static NSString *const XCJB       = @"/var/jb";                  // rootless 根
-static NSString *const XCVer      = @"v0.11-shell";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.12-noshell";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -409,6 +409,14 @@ typedef void (^XCDoneBlock)(int status);
       title:(NSString *)title
       onLine:(XCLineBlock)onLine
       onDone:(XCDoneBlock)onDone;
+
+// 直接起一个可执行文件（不过 shell）——沙盒/无 sh 环境下的保命路
++ (void)runExec:(NSString *)exe
+           args:(NSArray<NSString *> *)args
+            env:(NSDictionary<NSString *, NSString *> *)extraEnv
+          title:(NSString *)title
+         onLine:(XCLineBlock)onLine
+         onDone:(XCDoneBlock)onDone;
 @end
 
 @implementation XCRunner
@@ -540,11 +548,279 @@ typedef void (^XCDoneBlock)(int status);
     });
 }
 
+// 不过 shell 直接 exec：argv 自己拼，输出照样逐行回调
++ (void)runExec:(NSString *)exe
+           args:(NSArray<NSString *> *)args
+            env:(NSDictionary<NSString *, NSString *> *)extraEnv
+          title:(NSString *)title
+         onLine:(XCLineBlock)onLine
+         onDone:(XCDoneBlock)onDone {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (!exe.length || access(exe.fileSystemRepresentation, X_OK) != 0) {
+            NSString *msg = [NSString stringWithFormat:@"✗ 起不了 %@（不存在或不可执行）", exe ?: @"?"];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (onLine) onLine(msg);
+                if (onDone) onDone(-1);
+            });
+            return;
+        }
+
+        int fds[2];
+        if (pipe(fds) != 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{ if (onDone) onDone(-1); });
+            return;
+        }
+        posix_spawn_file_actions_t fa;
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_adddup2(&fa, fds[1], STDOUT_FILENO);
+        posix_spawn_file_actions_adddup2(&fa, fds[1], STDERR_FILENO);
+        posix_spawn_file_actions_addclose(&fa, fds[0]);
+        posix_spawn_file_actions_addclose(&fa, fds[1]);
+
+        NSMutableDictionary<NSString *, NSString *> *envd = [NSMutableDictionary dictionary];
+        for (char **p = environ; p && *p; p++) {
+            NSString *kv = [NSString stringWithUTF8String:*p];
+            if (!kv) continue;
+            NSRange r = [kv rangeOfString:@"="];
+            if (r.location == NSNotFound) continue;
+            envd[[kv substringToIndex:r.location]] = [kv substringFromIndex:r.location + 1];
+        }
+        if (extraEnv) [envd addEntriesFromDictionary:extraEnv];
+
+        char **envp = calloc(envd.count + 1, sizeof(char *));
+        NSUInteger ei = 0;
+        for (NSString *k in envd) {
+            NSString *kv = [NSString stringWithFormat:@"%@=%@", k, envd[k]];
+            envp[ei++] = strdup(kv.UTF8String);
+        }
+        envp[ei] = NULL;
+
+        NSMutableArray<NSString *> *av = [NSMutableArray array];
+        [av addObject:(exe.lastPathComponent ?: exe)];
+        [av addObjectsFromArray:(args ?: @[])];
+        char **argv = calloc(av.count + 1, sizeof(char *));
+        for (NSUInteger i = 0; i < av.count; i++) argv[i] = strdup(av[i].UTF8String);
+        argv[av.count] = NULL;
+
+        if (onLine) {
+            NSString *t = [NSString stringWithFormat:@"$ %@ %@", exe,
+                           [(args ?: @[]) componentsJoinedByString:@" "]];
+            dispatch_async(dispatch_get_main_queue(), ^{ if (onLine) onLine(t); });
+        }
+
+        pid_t pid = 0;
+        int rc = posix_spawn(&pid, exe.fileSystemRepresentation, &fa, NULL, argv, envp);
+        posix_spawn_file_actions_destroy(&fa);
+        for (NSUInteger i = 0; i <= av.count; i++) free(argv[i]);
+        free(argv);
+        for (NSUInteger i = 0; i < ei; i++) free(envp[i]);
+        free(envp);
+        close(fds[1]);
+
+        if (rc != 0) {
+            close(fds[0]);
+            NSString *msg = [NSString stringWithFormat:@"✗ 无法启动 %@: %s（rc=%d）",
+                             exe, strerror(rc), rc];
+            if (rc == EPERM) {
+                msg = [msg stringByAppendingString:
+                       @"\n  沙盒不让起进程：要么装成 /var/jb/Applications 形态，要么用 xcp-serve 起守护进程"];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (onLine) onLine(msg);
+                if (onDone) onDone(-1);
+            });
+            return;
+        }
+
+        char buf[8192];
+        ssize_t n = 0;
+        NSMutableString *acc = [NSMutableString string];
+        while ((n = read(fds[0], buf, sizeof(buf))) > 0) {
+            NSString *chunk = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n
+                                                     encoding:NSUTF8StringEncoding];
+            if (!chunk) {
+                chunk = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n
+                                               encoding:NSISOLatin1StringEncoding];
+            }
+            if (!chunk) continue;
+            [acc appendString:chunk];
+            while (YES) {
+                NSRange r = [acc rangeOfString:@"\n"];
+                if (r.location == NSNotFound) break;
+                NSString *line = [acc substringToIndex:r.location];
+                [acc deleteCharactersInRange:NSMakeRange(0, r.location + 1)];
+                dispatch_async(dispatch_get_main_queue(), ^{ if (onLine) onLine(line); });
+            }
+        }
+        close(fds[0]);
+        if (acc.length) {
+            NSString *last = [acc copy];
+            dispatch_async(dispatch_get_main_queue(), ^{ if (onLine) onLine(last); });
+        }
+
+        int st = 0;
+        waitpid(pid, &st, 0);
+        int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (onDone) onDone(code); });
+    });
+}
+
 @end
 
 // ---------------------------------------------------------------------------
 // 行号栏
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// xcpd 客户端：App 起不了进程时（TrollStore 沙盒装法）走本地 HTTP，
+// 真正的编译在守护进程里做（报告 4.4：特权不能待在 App 里）
+// ---------------------------------------------------------------------------
+@interface XCXcpdStream : NSObject <NSURLSessionDataDelegate>
+@property (nonatomic, strong) NSMutableString *buf;
+@property (nonatomic, strong) NSURLSession *session;
+@property (nonatomic, copy) void (^onLine)(NSString *line);
+@property (nonatomic, copy) void (^onDone)(int code);
+@property (nonatomic, assign) BOOL finished;
+@end
+
+@implementation XCXcpdStream
+
+- (instancetype)init {
+    if ((self = [super init])) { _buf = [NSMutableString string]; }
+    return self;
+}
+
+- (void)URLSession:(NSURLSession *)session
+              dataTask:(NSURLSessionDataTask *)task
+    didReceiveData:(NSData *)data {
+    NSString *s = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!s.length) return;
+    [self.buf appendString:s];
+
+    while (YES) {
+        NSRange r = [self.buf rangeOfString:@"\n\n"];
+        if (r.location == NSNotFound) break;
+        NSString *ev = [self.buf substringToIndex:r.location];
+        [self.buf deleteCharactersInRange:NSMakeRange(0, r.location + r.length)];
+        for (NSString *raw in [ev componentsSeparatedByString:@"\n"]) {
+            if (![raw hasPrefix:@"data:"]) continue;
+            NSString *json = [[raw substringFromIndex:5]
+                              stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            NSData *d = [json dataUsingEncoding:NSUTF8StringEncoding];
+            id o = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
+            if (![o isKindOfClass:[NSDictionary class]]) continue;
+            NSString *t = ((NSDictionary *)o)[@"type"];
+            if ([t isEqualToString:@"line"]) {
+                NSString *ln = ((NSDictionary *)o)[@"line"];
+                if (ln) dispatch_async(dispatch_get_main_queue(), ^{ if (self.onLine) self.onLine(ln); });
+            } else if ([t isEqualToString:@"done"]) {
+                int code = [((NSDictionary *)o)[@"code"] intValue];
+                if (self.finished) return;
+                self.finished = YES;
+                dispatch_async(dispatch_get_main_queue(), ^{ if (self.onDone) self.onDone(code); });
+                [session invalidateAndCancel];
+                return;
+            }
+        }
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+        didCompleteWithError:(NSError *)error {
+    if (self.finished) return;
+    self.finished = YES;
+    int code = error ? -1 : 0;
+    dispatch_async(dispatch_get_main_queue(), ^{ if (self.onDone) self.onDone(code); });
+}
+
+@end
+
+@interface XCXcpd : NSObject
++ (NSString *)base;
++ (NSDictionary *)probe:(NSTimeInterval)timeout;      // 连不上返回 nil
++ (void)buildDir:(NSString *)dir
+           route:(NSString *)route
+         install:(BOOL)install
+          onLine:(void (^)(NSString *line))onLine
+          onDone:(void (^)(int code))onDone;
+@end
+
+@implementation XCXcpd
+
++ (NSString *)base { return @"http://127.0.0.1:8231"; }
+
++ (NSDictionary *)probe:(NSTimeInterval)timeout {
+    NSURL *u = [NSURL URLWithString:[self.base stringByAppendingString:@"/api/status"]];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
+    req.timeoutInterval = timeout;
+    req.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+
+    __block NSDictionary *out = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            if (data.length && !err) {
+                id o = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+                if ([o isKindOfClass:[NSDictionary class]] && [((NSDictionary *)o)[@"ok"] boolValue]) {
+                    out = o;
+                }
+            }
+            dispatch_semaphore_signal(sem);
+        }] resume];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
+                                               (int64_t)((timeout + 0.5) * NSEC_PER_SEC)));
+    return out;
+}
+
++ (void)buildDir:(NSString *)dir
+           route:(NSString *)route
+         install:(BOOL)install
+          onLine:(void (^)(NSString *line))onLine
+          onDone:(void (^)(int code))onDone {
+    NSDictionary *body = @{@"dir" : (dir ?: @""),
+                           @"route" : (route ?: @"auto"),
+                           @"install" : @(install)};
+    NSData *bd = [NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
+    NSURL *u = [NSURL URLWithString:[self.base stringByAppendingString:@"/api/build"]];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
+    req.HTTPMethod = @"POST";
+    req.HTTPBody = bd;
+    req.timeoutInterval = 15;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            id o = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+            NSString *jid = [o isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)o)[@"id"] : nil;
+            if (!jid.length) {
+                NSString *msg = err.localizedDescription ?: @"守护进程没给 id";
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (onLine) onLine([NSString stringWithFormat:@"✗ %@", msg]);
+                    if (onDone) onDone(-1);
+                });
+                return;
+            }
+            [self stream:jid onLine:onLine onDone:onDone];
+        }] resume];
+}
+
++ (void)stream:(NSString *)jid
+        onLine:(void (^)(NSString *line))onLine
+        onDone:(void (^)(int code))onDone {
+    NSString *u = [NSString stringWithFormat:@"%@/api/log?id=%@", [self base], jid];
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
+    cfg.timeoutIntervalForRequest = 900;
+    cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    XCXcpdStream *del = [[XCXcpdStream alloc] init];
+    del.onLine = onLine;
+    del.onDone = onDone;
+    NSURLSession *s = [NSURLSession sessionWithConfiguration:cfg delegate:del delegateQueue:nil];
+    del.session = s;
+    [[s dataTaskWithURL:[NSURL URLWithString:u]] resume];
+}
+
+@end
+
 @interface XCGutterView : UIView
 @property (nonatomic, weak) UITextView *textView;
 @end
@@ -627,6 +903,33 @@ static NSString *XCShellPath(void) {
         }
     }
     return cached;
+}
+
+
+// 找工具：按目录顺序返回第一个可执行的（找不到返回 nil）
+static NSString *XCFindTool(NSArray<NSString *> *names) {
+    NSArray *dirs = @[@"/var/jb/usr/bin", @"/var/jb/bin", @"/var/jb/usr/local/bin",
+                      @"/usr/bin", @"/usr/local/bin", @"/bin", @"/opt/homebrew/bin"];
+    for (NSString *d in dirs) {
+        for (NSString *n in names) {
+            NSString *p = [d stringByAppendingPathComponent:n];
+            if (access(p.fileSystemRepresentation, X_OK) == 0) return p;
+        }
+    }
+    return nil;
+}
+
+// App 视角能看见什么（一行说完，排错靠它区分"沙盒 vs 缺工具"）
+static NSString *XCEnvReport(void) {
+    NSString *sdk = @"/usr/share/SDKs/iPhoneOS.sdk";
+    NSString *c   = XCFindTool(@[@"clang", @"clang-14", @"clang-16", @"clang-17"]);
+    NSString *l   = XCFindTool(@[@"ldid"]);
+    NSString *p   = XCFindTool(@[@"python3", @"python"]);
+    return [NSString stringWithFormat:
+            @"App 视角：/var/jb 可读=%@  clang=%@  ldid=%@  python3=%@  SDK=%@",
+            (access("/var/jb", R_OK) == 0 ? @"是" : @"否"),
+            c ?: @"无", l ?: @"无", p ?: @"无",
+            (access(sdk.fileSystemRepresentation, R_OK) == 0 ? sdk : @"无")];
 }
 
 static BOOL XCIsWordChar(unichar c) {
@@ -1560,6 +1863,17 @@ static BOOL XCNameOK(NSString *s) {
 - (void)onSegChanged;
 - (NSString *)routeLabel;
 - (void)setBuildStatus:(NSString *)text color:(UIColor *)c;
+- (void)buildThenInstall:(BOOL)installAfter;
+- (void)buildWithoutShell:(BOOL)installAfter;
+- (void)buildViaDaemon:(BOOL)installAfter status:(NSDictionary *)st;
+- (BOOL)buildDirect:(BOOL)installAfter;
+- (void)signWith:(NSString *)ldid
+    entitlements:(NSString *)ent
+          binary:(NSString *)bin
+            then:(void (^)(void))next;
+- (void)packageAppAtDir:(NSString *)appDir name:(NSString *)name bundle:(NSString *)bundle;
+- (void)finishBuild:(int)status;
+- (NSString *)relToRoot:(NSString *)abs;
 - (void)onSettings;
 - (void)scheduleCompletions;
 - (void)updateCompletions;
@@ -1890,8 +2204,18 @@ static BOOL XCNameOK(NSString *s) {
                                                                           : @"设备没自带，用 Theos 的"]
             color:XCDim()];
     NSString *shPath = XCShellPath();
-    [self logLine:[NSString stringWithFormat:@"shell  %@", shPath ?: @"✗ 找不到（构建会失败）"]
+    [self logLine:[NSString stringWithFormat:@"shell  %@", shPath ?: @"✗ 找不到（改走守护进程/直编）"]
             color:shPath ? XCDim() : [UIColor systemRedColor]];
+    [self logLine:XCEnvReport() color:XCDim()];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSDictionary *st = [XCXcpd probe:0.8];
+        NSString *msg = st ? [NSString stringWithFormat:@"xcpd   √ 127.0.0.1:8231（clang=%@）",
+                                                    st[@"clang"] ?: @"?"]
+                           : @"xcpd   × 没开（起不了 sh 时就靠它：xcp-serve start）";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self logLine:msg color:st ? XCDim() : [UIColor systemRedColor]];
+        });
+    });
 }
 
 - (UIButton *)addButton:(NSString *)title action:(SEL)sel {
@@ -2873,6 +3197,9 @@ static NSString *const XCStateKey = @"XCPadUIState";
     }
     if (!cmd) { [self flash:@"项目里没有 xc_build.sh 或 Makefile"]; return; }
 
+    // 这台机器上连 sh 都起不来（沙盒装法 / 没装 dash）：换路子，别拿 shell 硬撞
+    if (!XCShellPath()) { [self buildWithoutShell:installAfter]; return; }
+
     self.building = YES;
     self.pendingInstall = installAfter;
     [self setBuildStatus:@"构建中…" color:[UIColor systemYellowColor]];
@@ -2898,28 +3225,264 @@ static NSString *const XCStateKey = @"XCPadUIState";
           onDone:^(int status) {
         __strong typeof(weakSelf) self2 = weakSelf;
         if (!self2) return;
-        self2.building = NO;
-        if (status == 0) {
-            [self2 logLine:@"✓ 构建成功" color:[UIColor systemGreenColor]];
-            self2.status.text = @"构建成功";
-            [self2 setBuildStatus:[NSString stringWithFormat:@"✓ 构建成功 · %@", XCClock()]
-                            color:[UIColor systemGreenColor]];
-            [self2 reloadList];
-            if (self2.pendingInstall) {
-                self2.pendingInstall = NO;
-                [self2 doInstall];
-            }
-        } else {
-            [self2 logLine:[NSString stringWithFormat:@"✗ 构建失败（exit %d）", status]
-                     color:[UIColor systemRedColor]];
-            [self2 setBuildStatus:[NSString stringWithFormat:@"✗ 构建失败 · %lu 错误",
-                                   (unsigned long)self2.problems.count]
-                            color:[UIColor systemRedColor]];
-            self2.status.text = [NSString stringWithFormat:@"构建失败 %d / 错误 %lu",
-                                 status, (unsigned long)self2.problems.count];
-            self2.pendingInstall = NO;
-        }
+        [self2 finishBuild:status];
     }];
+}
+
+// 没有 sh 时的三条出路：守护进程 → 免 shell 直编 → 说清楚为什么编不了
+- (void)buildWithoutShell:(BOOL)installAfter {
+    [self setConsoleVisible:YES];
+    [self logLine:XCEnvReport() color:XCDim()];
+
+    NSDictionary *st = [XCXcpd probe:1.2];
+    if (st) { [self buildViaDaemon:installAfter status:st]; return; }
+    [self logLine:@"== 守护进程没开（127.0.0.1:8231 连不上），试免 shell 直编" color:XCDim()];
+    if ([self buildDirect:installAfter]) return;
+
+    self.building = NO;
+    [self setBuildStatus:@"编不了" color:[UIColor systemRedColor]];
+    [self alertTitle:@"这个装法编不了"
+             message:[NSString stringWithFormat:
+        @"本地起不了 sh、没有可用 clang、守护进程也没开。\n\n%@\n\n"
+        @"能编的两条路，挑一条：\n\n"
+        @"一、开守护进程（不用重装，最省事）\n"
+        @"  在 NewTerm 里跑：\n"
+        @"    xcp-serve start\n"
+        @"    xcp doctor\n"
+        @"  回来再点「构建」，App 会自动走 127.0.0.1:8231。\n\n"
+        @"二、装成越狱形态（App 自己就能编）\n"
+        @"  cp -R XCPad.app /var/jb/Applications/\n"
+        @"  ldid -S/var/jb/opt/xcpad/entitlements-jb.plist /var/jb/Applications/XCPad.app/XCPad\n"
+        @"  uicache -p /var/jb/Applications/XCPad.app; sbreload\n\n"
+        @"（这是报告 4.4 的结论：TrollStore 装的 App 带沙盒，exec 一律被拒；"
+        @"特权只能待在守护进程或 /var/jb/Applications 里的 App。）", XCEnvReport()]];
+}
+
+- (void)buildViaDaemon:(BOOL)installAfter status:(NSDictionary *)st {
+    if (self.building) { [self flash:@"正在构建…"]; return; }
+    self.building = YES;
+    self.pendingInstall = installAfter;
+    [self.problems removeAllObjects];
+    [self clearConsole];
+    [self setConsoleVisible:YES];
+    [self setBuildStatus:@"构建中…" color:[UIColor systemYellowColor]];
+
+    [self logLine:@"== 本地起不了 sh → 走 xcpd 守护进程编译" color:[UIColor systemGrayColor]];
+    [self logLine:[NSString stringWithFormat:@"   守护进程 clang=%@  sdk=%@",
+                     st[@"clang"] ?: @"?", st[@"sdk"] ?: @"?"]
+            color:[UIColor systemGrayColor]];
+
+    NSString *rel = [self relToRoot:self.projectRoot];
+    [self logLine:[NSString stringWithFormat:@"$ POST /api/build {dir: %@, route: %@}",
+                     rel, self.routeChoice ?: @"auto"]
+            color:[UIColor systemGrayColor]];
+
+    __weak typeof(self) weakSelf = self;
+    [XCXcpd buildDir:rel
+               route:self.routeChoice ?: @"auto"
+             install:installAfter
+              onLine:^(NSString *line) { [weakSelf handleOutputLine:line]; }
+              onDone:^(int code) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        [s finishBuild:code];
+    }];
+}
+
+// 免 shell 直编：clang/ldid/python3 直接 exec，App 和插件都能出
+- (BOOL)buildDirect:(BOOL)installAfter {
+    NSString *proj = self.projectRoot;
+    if (!proj) return NO;
+    if (XCExists([proj stringByAppendingPathComponent:@"Makefile"])) return NO;   // tweak 要 make
+
+    NSString *clang = XCFindTool(@[@"clang", @"clang-14", @"clang-16", @"clang-17"]);
+    NSString *ldid  = XCFindTool(@[@"ldid"]);
+    if (!clang || !ldid) return NO;
+
+    NSString *sdk = nil;
+    NSArray *sdkCands = @[@"/usr/share/SDKs/iPhoneOS.sdk",
+                          @"/var/jb/opt/xcpad/sdks/iPhoneOS.sdk",
+                          @"/var/jb/opt/theos/sdks/iPhoneOS16.5.sdk",
+                          @"/var/jb/opt/theos/sdks/iPhoneOS16.4.sdk",
+                          @"/var/jb/opt/theos/sdks/iPhoneOS16.6.sdk"];
+    for (NSString *c in sdkCands) {
+        if (access(c.fileSystemRepresentation, R_OK) == 0) { sdk = c; break; }
+    }
+    if (!sdk) return NO;
+
+    NSMutableArray<NSString *> *srcs = [NSMutableArray array];
+    for (NSString *n in XCList(proj)) {
+        NSString *low = n.lowercaseString;
+        if ([low hasSuffix:@".m"] || [low hasSuffix:@".mm"] ||
+            [low hasSuffix:@".c"] || [low hasSuffix:@".cpp"]) {
+            [srcs addObject:[proj stringByAppendingPathComponent:n]];
+        }
+    }
+    if (!srcs.count) return NO;
+
+    BOOL isApp = XCExists([proj stringByAppendingPathComponent:@"Info.plist"]);
+    NSString *name = proj.lastPathComponent;
+    NSString *bundle = [NSString stringWithFormat:@"com.fujiang.%@", [name lowercaseString]];
+    NSString *ent = nil;
+    if (isApp) {
+        NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:
+                            [proj stringByAppendingPathComponent:@"Info.plist"]];
+        if ([pl isKindOfClass:[NSDictionary class]]) {
+            NSString *e = pl[@"CFBundleExecutable"];
+            if ([e isKindOfClass:[NSString class]] && e.length) name = e;
+            NSString *b = pl[@"CFBundleIdentifier"];
+            if ([b isKindOfClass:[NSString class]] && b.length) bundle = b;
+        }
+        NSString *ep = [proj stringByAppendingPathComponent:@"entitlements.plist"];
+        if (XCExists(ep)) ent = ep;
+    }
+
+    NSString *buildDir = [proj stringByAppendingPathComponent:@"build"];
+    XCEnsureDir(buildDir);
+
+    NSMutableArray<NSString *> *args = [NSMutableArray array];
+    [args addObjectsFromArray:@[@"-target",
+        [NSString stringWithFormat:@"%@-apple-ios16.0", self.buildArch ?: @"arm64"],
+        @"-isysroot", sdk, @"-fobjc-arc", @"-fblocks", @"-O2", @"-I", proj]];
+    [args addObjectsFromArray:srcs];
+    [args addObjectsFromArray:@[@"-framework", @"Foundation", @"-framework", @"UIKit"]];
+    if (isApp) [args addObjectsFromArray:@[@"-framework", @"CoreGraphics"]];
+
+    NSString *outBin = nil;
+    NSString *appDir = nil;
+    if (isApp) {
+        XCEnsureDir([buildDir stringByAppendingPathComponent:@"Payload"]);
+        appDir = [buildDir stringByAppendingPathComponent:
+                  [NSString stringWithFormat:@"Payload/%@.app", name]];
+        XCEnsureDir(appDir);
+        outBin = [appDir stringByAppendingPathComponent:name];
+    } else {
+        [args addObjectsFromArray:@[@"-dynamiclib", @"-install_name",
+            [NSString stringWithFormat:@"@executable_path/%@.dylib", name]]];
+        outBin = [buildDir stringByAppendingPathComponent:
+                  [NSString stringWithFormat:@"%@.dylib", name]];
+    }
+    [args addObjectsFromArray:@[@"-o", outBin]];
+
+    self.building = YES;
+    self.pendingInstall = installAfter;
+    [self.problems removeAllObjects];
+    [self clearConsole];
+    [self setConsoleVisible:YES];
+    [self setBuildStatus:@"构建中…" color:[UIColor systemYellowColor]];
+    [self logLine:@"== 免 shell 直编：clang 直接 exec，不经过 sh" color:[UIColor systemGrayColor]];
+
+    __weak typeof(self) weakSelf = self;
+    NSDictionary *env = @{@"PATH" : @"/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/local/bin:/usr/bin:/bin"};
+    [XCRunner runExec:clang args:args env:env title:@"clang"
+               onLine:^(NSString *line) { [weakSelf handleOutputLine:line]; }
+               onDone:^(int code) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        if (code != 0) { [s finishBuild:code]; return; }
+        [s logLine:[NSString stringWithFormat:@"✓ 编译完成 %@", outBin]
+             color:[UIColor systemGreenColor]];
+        [s signWith:ldid entitlements:ent binary:outBin then:^{
+            if (isApp) [s packageAppAtDir:appDir name:name bundle:bundle];
+            else       [s finishBuild:0];
+        }];
+    }];
+    return YES;
+}
+
+- (void)signWith:(NSString *)ldid
+    entitlements:(NSString *)ent
+          binary:(NSString *)bin
+            then:(void (^)(void))next {
+    NSMutableArray<NSString *> *a = [NSMutableArray array];
+    [a addObject:(ent.length ? [NSString stringWithFormat:@"-S%@", ent] : @"-S")];
+    [a addObject:bin];
+    __weak typeof(self) weakSelf = self;
+    [XCRunner runExec:ldid args:a env:nil title:@"ldid"
+               onLine:^(NSString *line) { [weakSelf handleOutputLine:line]; }
+               onDone:^(int code) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        if (code != 0) {
+            [s logLine:@"✗ ldid 签名失败（没签名装上去会 Killed: 9）" color:[UIColor systemRedColor]];
+            [s finishBuild:code];
+            return;
+        }
+        [s logLine:@"✓ 已签名（ldid）" color:[UIColor systemGreenColor]];
+        if (next) next();
+    }];
+}
+
+- (void)packageAppAtDir:(NSString *)appDir name:(NSString *)name bundle:(NSString *)bundle {
+    NSString *proj = self.projectRoot;
+    NSString *srcPlist = [proj stringByAppendingPathComponent:@"Info.plist"];
+    NSString *dstPlist = [appDir stringByAppendingPathComponent:@"Info.plist"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:dstPlist error:NULL];
+    if (![fm copyItemAtPath:srcPlist toPath:dstPlist error:NULL]) {
+        [self logLine:@"✗ 复制 Info.plist 失败" color:[UIColor systemRedColor]];
+    }
+    XCWriteText([appDir stringByAppendingPathComponent:@"PkgInfo"], @"APPL????");
+    chmod([appDir stringByAppendingPathComponent:name].fileSystemRepresentation, 0755);
+
+    NSString *tools = XCResolvedToolsDir();
+    NSString *ipaPy = tools ? [tools stringByAppendingPathComponent:@"ipa.py"] : nil;
+    NSString *py = XCFindTool(@[@"python3", @"python"]);
+    if (!py || !ipaPy || !XCExists(ipaPy)) {
+        [self logLine:@"✗ 没 python3 或 ipa.py，跳过打 IPA（.app 已在 build/Payload 下）"
+                color:[UIColor systemRedColor]];
+        [self finishBuild:0];
+        return;
+    }
+    NSString *payload = [proj stringByAppendingPathComponent:@"build/Payload"];
+    NSString *ipa = [proj stringByAppendingPathComponent:
+                     [NSString stringWithFormat:@"build/%@.ipa", name]];
+    __weak typeof(self) weakSelf = self;
+    [XCRunner runExec:py args:@[ipaPy, payload, ipa, bundle] env:nil title:@"ipa.py"
+               onLine:^(NSString *line) { [weakSelf handleOutputLine:line]; }
+               onDone:^(int code) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        if (code == 0) {
+            [s logLine:[NSString stringWithFormat:@"✓ 打出 %@", ipa]
+                 color:[UIColor systemGreenColor]];
+        }
+        [s finishBuild:code];
+    }];
+}
+
+- (NSString *)relToRoot:(NSString *)abs {
+    NSString *r = XCRootDir ?: @"";
+    if (r.length && [abs hasPrefix:r]) {
+        NSString *s = [abs substringFromIndex:r.length];
+        while ([s hasPrefix:@"/"]) s = [s substringFromIndex:1];
+        return s;
+    }
+    return abs ?: @"";
+}
+
+- (void)finishBuild:(int)status {
+    self.building = NO;
+    if (status == 0) {
+        [self logLine:@"✓ 构建成功" color:[UIColor systemGreenColor]];
+        self.status.text = @"构建成功";
+        [self setBuildStatus:[NSString stringWithFormat:@"✓ 构建成功 · %@", XCClock()]
+                        color:[UIColor systemGreenColor]];
+        [self reloadList];
+        if (self.pendingInstall) {
+            self.pendingInstall = NO;
+            [self doInstall];
+        }
+    } else {
+        [self logLine:[NSString stringWithFormat:@"✗ 构建失败（exit %d）", status]
+                 color:[UIColor systemRedColor]];
+        [self setBuildStatus:[NSString stringWithFormat:@"✗ 构建失败 · %lu 错误",
+                               (unsigned long)self.problems.count]
+                        color:[UIColor systemRedColor]];
+        self.status.text = [NSString stringWithFormat:@"构建失败 %d / 错误 %lu",
+                             status, (unsigned long)self.problems.count];
+        self.pendingInstall = NO;
+    }
 }
 
 - (void)handleOutputLine:(NSString *)line {

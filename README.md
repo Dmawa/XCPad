@@ -133,8 +133,12 @@ uicache -p /var/jb/Applications/XCPad.app
 - 标题栏右侧有一颗状态字：`就绪` → `构建中…` → `✓ 构建成功 · 20:31` / `✗ 构建失败 · 3 错误`（Xcode 的 `Build Succeeded | Today at 8:24 PM` 那一挂）。
 - **⚙ 设置**（标签条最右边）＝ Xcode 的 `General / Build Settings`：`通用` 页显示 Product Name / 产物类型 / Bundle Identifier / 最低系统版本 / 路径（全从 Info.plist、Makefile 读出来）；`编译` 页能改 **架构（arm64 / arm64e）**、**路线（原生 / 内嵌 Linux / 自动）**、**SDK**（点一下从 `/var/jb/opt/xcpad/sdks` + 设备内置里挑），改完下一次「构建」生效，命令行的 `xcp` 也认。
 - **编辑器补全（Xcode 那个下拉）**：打两个字母以上，光标下面弹一颗列表，UIKit 常用符号 + 当前文件里出现过的词都在里面；点它就补，回车直接选第一条，不想要继续打字它自己让开。
-- **shell 不再写死**：iOS 16 没有 `/bin/sh`，App 会按 `/var/jb/usr/bin/dash` → `bash` → `sh` 挨个探测，自检里写一行 `shell  /var/jb/usr/bin/dash` 自证。
-- 状态栏右下角有版本号（`v0.11-shell`），**装了新包先认这个**，对不上就是没装上。
+- **构建三条路，按能用来**（`io/main.m` 里 `buildThenInstall:` 分派）：
+  1. **有 sh** → 跑项目里的 `xc_build.sh`，跟以前一样；
+  2. **没 sh 但守护进程开着**（`xcp-serve start`，127.0.0.1:8231）→ App 只发 HTTP，编译在守护进程里做；这条专治 TrollStore 沙盒装法（报告 4.4：沙盒 App 一律 `exec` 被拒）；
+  3. **两者都没有但机器上有 clang** → **免 shell 直编**：`clang` / `ldid` / `python3 ipa.py` 直接 `posix_spawn`（`XCRunner runExec:`），不经过任何 shell；App 和插件都能出。
+  三条都不通才弹窗，弹窗第一行是 `App 视角：/var/jb 可读=? clang=? ldid=? python3=?`，一眼分清是沙盒拦着还是工具没装。
+- 状态栏右下角有版本号（`v0.12-noshell`），**装了新包先认这个**，对不上就是没装上。
 
 三条自检命令（哪条挂了一眼就知道挂在哪）：
 
