@@ -32,7 +32,7 @@ static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
 static NSString *const XCJB       = @"/var/jb";                  // rootless 根
-static NSString *const XCVer      = @"v0.9-xcode";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.10-settings";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -574,6 +574,11 @@ static NSString *XCClock(void) {
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"HH:mm";
     return [df stringFromDate:[NSDate date]];
+}
+
+static BOOL XCIsWordChar(unichar c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '$';
 }
 
 static BOOL XCNameOK(NSString *s) {
@@ -1152,6 +1157,288 @@ static BOOL XCNameOK(NSString *s) {
 @end
 
 // ---------------------------------------------------------------------------
+// 项目设置（对应 Xcode 的 General / Build Settings 那排标签）
+// ---------------------------------------------------------------------------
+@interface XCProjectSettingsController : UIViewController
+@property (nonatomic, copy) NSString *root;      // 项目目录
+@property (nonatomic, copy) NSString *arch;      // arm64 / arm64e
+@property (nonatomic, copy) NSString *route;     // a / b / auto
+@property (nonatomic, copy) void (^onArch)(NSString *arch);
+@property (nonatomic, copy) void (^onRoute)(NSString *route);
+@property (nonatomic, copy) void (^onSdk)(void);
+@end
+
+@interface XCProjectSettingsController ()
+@property (nonatomic, strong) UISegmentedControl *tabSeg;
+@property (nonatomic, strong) UISegmentedControl *archSeg;
+@property (nonatomic, strong) UISegmentedControl *routeSeg;
+@property (nonatomic, strong) UIScrollView *scroll;
+@property (nonatomic, strong) UIStackView *stack;
+
+- (UILabel *)cat:(NSString *)t;
+- (UILabel *)valueLbl:(NSString *)v;
+- (UIView *)row:(NSString *)label control:(UIView *)c;
+- (void)renderPage;
+- (void)onTabChanged;
+- (void)onArchChanged;
+- (void)onRouteChanged;
+- (void)onPickSdk;
+- (void)onClose;
+@end
+
+@implementation XCProjectSettingsController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = XCBg();
+    self.preferredContentSize = CGSizeMake(560, 470);
+
+    UILabel *title = [[UILabel alloc] init];
+    title.text = @"项目设置";
+    title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    title.textColor = XCText();
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:title];
+
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
+    [close setTitle:@"完成" forState:UIControlStateNormal];
+    [close setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    close.backgroundColor = XCAccent();
+    close.layer.cornerRadius = 6;
+    close.translatesAutoresizingMaskIntoConstraints = NO;
+    [close addTarget:self action:@selector(onClose) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:close];
+
+    self.tabSeg = [[UISegmentedControl alloc] initWithItems:@[@"通用", @"编译"]];
+    self.tabSeg.selectedSegmentIndex = 0;
+    if (@available(iOS 13.0, *)) self.tabSeg.selectedSegmentTintColor = XCBar2();
+    [self.tabSeg addTarget:self action:@selector(onTabChanged) forControlEvents:UIControlEventValueChanged];
+    self.tabSeg.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.tabSeg];
+
+    self.scroll = [[UIScrollView alloc] init];
+    self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.scroll];
+
+    self.stack = [[UIStackView alloc] init];
+    self.stack.axis = UILayoutConstraintAxisVertical;
+    self.stack.spacing = 8;
+    self.stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.scroll addSubview:self.stack];
+
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [title.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:18],
+        [title.topAnchor constraintEqualToAnchor:safe.topAnchor constant:14],
+        [close.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-18],
+        [close.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
+        [close.widthAnchor constraintEqualToConstant:66],
+        [close.heightAnchor constraintEqualToConstant:30],
+        [self.tabSeg.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:18],
+        [self.tabSeg.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-18],
+        [self.tabSeg.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:12],
+        [self.tabSeg.heightAnchor constraintEqualToConstant:30],
+        [self.scroll.topAnchor constraintEqualToAnchor:self.tabSeg.bottomAnchor constant:10],
+        [self.scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [self.stack.topAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.topAnchor constant:4],
+        [self.stack.bottomAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.bottomAnchor constant:-16],
+        [self.stack.leadingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.leadingAnchor constant:18],
+        [self.stack.trailingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.trailingAnchor constant:-18],
+        [self.stack.widthAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.widthAnchor constant:-36],
+    ]];
+    [self renderPage];
+}
+
+- (UILabel *)cat:(NSString *)t {
+    UILabel *l = [[UILabel alloc] init];
+    l.text = t;
+    l.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
+    l.textColor = XCDim2();
+    return l;
+}
+
+- (UILabel *)valueLbl:(NSString *)v {
+    UILabel *l = [[UILabel alloc] init];
+    l.text = v;
+    l.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+    l.textColor = XCDim();
+    l.numberOfLines = 2;
+    return l;
+}
+
+- (UIView *)row:(NSString *)label control:(UIView *)c {
+    UIView *box = [[UIView alloc] init];
+    UILabel *l = [[UILabel alloc] init];
+    l.text = label;
+    l.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+    l.textColor = XCDim();
+    l.textAlignment = NSTextAlignmentRight;
+    l.numberOfLines = 2;
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    c.translatesAutoresizingMaskIntoConstraints = NO;
+    [box addSubview:l];
+    [box addSubview:c];
+    [NSLayoutConstraint activateConstraints:@[
+        [l.leadingAnchor constraintEqualToAnchor:box.leadingAnchor],
+        [l.widthAnchor constraintEqualToConstant:132],
+        [l.centerYAnchor constraintEqualToAnchor:c.centerYAnchor],
+        [c.leadingAnchor constraintEqualToAnchor:l.trailingAnchor constant:10],
+        [c.trailingAnchor constraintEqualToAnchor:box.trailingAnchor],
+        [c.topAnchor constraintEqualToAnchor:box.topAnchor constant:4],
+        [c.bottomAnchor constraintEqualToAnchor:box.bottomAnchor constant:-4],
+        [c.heightAnchor constraintGreaterThanOrEqualToConstant:28],
+    ]];
+    return box;
+}
+
+- (void)renderPage {
+    for (UIView *v in self.stack.arrangedSubviews) {
+        [self.stack removeArrangedSubview:v];
+        [v removeFromSuperview];
+    }
+
+    NSString *root = self.root ?: @"";
+    NSString *name = [root lastPathComponent];
+    NSString *kind = @"App（.ipa）";
+    NSString *minv = @"—";
+    NSString *bid = [NSString stringWithFormat:@"com.fujiang.%@",
+                     [name lowercaseString]];
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                          [root stringByAppendingPathComponent:@"Info.plist"]];
+    if (info) {
+        if (info[@"MinimumOSVersion"]) minv = [NSString stringWithFormat:@"iOS %@", info[@"MinimumOSVersion"]];
+        if (info[@"CFBundleIdentifier"]) bid = info[@"CFBundleIdentifier"];
+    }
+    if (XCExists([root stringByAppendingPathComponent:@"Makefile"])) {
+        kind = @"Tweak（Theos → .deb）";
+        NSString *mk = XCReadText([root stringByAppendingPathComponent:@"Makefile"]) ?: @"";
+        NSRegularExpression *re = [NSRegularExpression
+            regularExpressionWithPattern:@"iphone:clang:latest:([0-9.]+)" options:0 error:NULL];
+        NSTextCheckingResult *m = [re firstMatchInString:mk options:0 range:NSMakeRange(0, mk.length)];
+        minv = m ? [NSString stringWithFormat:@"iOS %@",
+                    [mk substringWithRange:[m rangeAtIndex:1]]] : @"iOS 14.0";
+    } else if (XCExists([root stringByAppendingPathComponent:@"Filter.plist"])) {
+        kind = @"插件（dylib，注入用）";
+    }
+
+    if (self.tabSeg.selectedSegmentIndex == 0) {
+        [self.stack addArrangedSubview:[self cat:@"标识"]];
+        [self.stack addArrangedSubview:[self row:@"Product Name" control:[self valueLbl:name]]];
+        [self.stack addArrangedSubview:[self row:@"产物类型" control:[self valueLbl:kind]]];
+        [self.stack addArrangedSubview:[self row:@"Bundle Identifier" control:[self valueLbl:bid]]];
+        [self.stack addArrangedSubview:[self row:@"最低系统版本" control:[self valueLbl:minv]]];
+        [self.stack addArrangedSubview:[self row:@"位置" control:[self valueLbl:root]]];
+
+        UILabel *note = [[UILabel alloc] init];
+        note.text = @"这里全是从项目文件里读出来的（Info.plist / Makefile），改文件它就变。要换架构、路线、SDK 去「编译」页。";
+        note.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightRegular];
+        note.textColor = XCDim2();
+        note.numberOfLines = 3;
+        [self.stack addArrangedSubview:note];
+        return;
+    }
+
+    [self.stack addArrangedSubview:[self cat:@"架构"]];
+    UISegmentedControl *archSeg = [[UISegmentedControl alloc] initWithItems:@[@"arm64", @"arm64e"]];
+    archSeg.selectedSegmentIndex = [self.arch isEqualToString:@"arm64e"] ? 1 : 0;
+    if (@available(iOS 13.0, *)) archSeg.selectedSegmentTintColor = XCBar2();
+    [archSeg addTarget:self action:@selector(onArchChanged) forControlEvents:UIControlEventValueChanged];
+    self.archSeg = archSeg;
+    [self.stack addArrangedSubview:[self row:@"Architectures" control:archSeg]];
+
+    [self.stack addArrangedSubview:[self cat:@"编译方式"]];
+    UISegmentedControl *routeSeg = [[UISegmentedControl alloc] initWithItems:@[@"原生", @"内嵌 Linux", @"自动"]];
+    routeSeg.selectedSegmentIndex = [self.route isEqualToString:@"a"] ? 0
+                                    : ([self.route isEqualToString:@"b"] ? 1 : 2);
+    if (@available(iOS 13.0, *)) routeSeg.selectedSegmentTintColor = XCBar2();
+    [routeSeg addTarget:self action:@selector(onRouteChanged) forControlEvents:UIControlEventValueChanged];
+    self.routeSeg = routeSeg;
+    [self.stack addArrangedSubview:[self row:@"Route" control:routeSeg]];
+
+    [self.stack addArrangedSubview:[self cat:@"SDK"]];
+    NSString *sdkNow = XCReadText(@"/var/jb/opt/xcpad/sdk.choice");
+    sdkNow = [(sdkNow ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    UIButton *sdkBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    [sdkBtn setTitle:(sdkNow.length ? [sdkNow lastPathComponent] : @"自动（设备内置优先）")
+             forState:UIControlStateNormal];
+    [sdkBtn setTitleColor:XCText() forState:UIControlStateNormal];
+    sdkBtn.titleLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+    sdkBtn.backgroundColor = XCBar2();
+    sdkBtn.layer.cornerRadius = 6;
+    sdkBtn.layer.borderWidth = 0.5;
+    sdkBtn.layer.borderColor = XCLine().CGColor;
+    [sdkBtn addTarget:self action:@selector(onPickSdk) forControlEvents:UIControlEventTouchUpInside];
+    [self.stack addArrangedSubview:[self row:@"当前 SDK" control:sdkBtn]];
+
+    UILabel *note2 = [[UILabel alloc] init];
+    note2.text = @"这三项只影响下一次「▶ 构建」：架构走 ARCH 环境变量，路线和 SDK 写进 /var/jb/opt/xcpad/，命令行的 xcp 也认。";
+    note2.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightRegular];
+    note2.textColor = XCDim2();
+    note2.numberOfLines = 3;
+    [self.stack addArrangedSubview:note2];
+}
+
+- (void)onTabChanged {
+    [self renderPage];
+}
+
+- (void)onArchChanged {
+    NSString *a = (self.archSeg.selectedSegmentIndex == 1) ? @"arm64e" : @"arm64";
+    self.arch = a;
+    if (self.onArch) self.onArch(a);
+}
+
+- (void)onRouteChanged {
+    NSString *r = @"auto";
+    if (self.routeSeg.selectedSegmentIndex == 0) r = @"a";
+    if (self.routeSeg.selectedSegmentIndex == 1) r = @"b";
+    self.route = r;
+    XCWriteText(@"/var/jb/opt/xcpad/route.choice", r);
+    if (self.onRoute) self.onRoute(r);
+}
+
+- (void)onPickSdk {
+    NSMutableArray<NSString *> *opts = [NSMutableArray arrayWithObject:@"自动"];
+    NSArray *all = XCList(@"/var/jb/opt/xcpad/sdks");
+    for (NSString *n in all) {
+        if ([n hasSuffix:@".sdk"]) [opts addObject:n];
+    }
+    if (XCIsDir(@"/usr/share/SDKs/iPhoneOS.sdk")) [opts addObject:@"设备内置 iPhoneOS.sdk"];
+
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"换 SDK"
+                                                                message:@"选一个，下一次构建就用它"
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *o in opts) {
+        [ac addAction:[UIAlertAction actionWithTitle:o style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            if ([o isEqualToString:@"自动"]) {
+                XCWriteText(@"/var/jb/opt/xcpad/sdk.choice", @"");
+            } else if ([o hasPrefix:@"设备内置"]) {
+                XCWriteText(@"/var/jb/opt/xcpad/sdk.choice", @"/usr/share/SDKs/iPhoneOS.sdk");
+            } else {
+                XCWriteText(@"/var/jb/opt/xcpad/sdk.choice",
+                            [@"/var/jb/opt/xcpad/sdks" stringByAppendingPathComponent:o]);
+            }
+            self.tabSeg.selectedSegmentIndex = 1;
+            [self renderPage];
+            if (self.onSdk) self.onSdk();
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.sourceView = self.view;
+    ac.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, 80, 1, 1);
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)onClose {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+@end
+
+// ---------------------------------------------------------------------------
 // 主界面
 // ---------------------------------------------------------------------------
 @interface XCRootController : UIViewController <UITableViewDataSource, UITableViewDelegate,
@@ -1160,6 +1447,11 @@ static BOOL XCNameOK(NSString *s) {
 @property (nonatomic, strong) UIView *header;
 @property (nonatomic, strong) UILabel *titleLbl;
 @property (nonatomic, strong) UILabel *statusPill;   // 标题栏右侧：就绪 / 构建成功 / 构建失败
+@property (nonatomic, strong) UIButton *settingsBtn;    // 标签条右侧「设置」
+@property (nonatomic, strong) UIView *compBox;          // 编辑器补全弹窗
+@property (nonatomic, strong) NSArray<NSString *> *compItems;
+@property (nonatomic, assign) NSRange compRange;
+@property (nonatomic, assign) BOOL compVisible;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *btns;
 @property (nonatomic, strong) UITableView *list;
 @property (nonatomic, strong) UITextView *editor;
@@ -1215,6 +1507,14 @@ static BOOL XCNameOK(NSString *s) {
 - (void)onSegChanged;
 - (NSString *)routeLabel;
 - (void)setBuildStatus:(NSString *)text color:(UIColor *)c;
+- (void)onSettings;
+- (void)scheduleCompletions;
+- (void)updateCompletions;
+- (void)hideCompletions;
+- (void)onCompTap:(UIButton *)b;
+- (void)insertCompletion:(NSString *)s;
+- (NSString *)wordBeforeCaret;
+- (NSArray<NSString *> *)completionCandidatesFor:(NSString *)prefix;
 - (void)buildThenInstall:(BOOL)installAfter;
 - (void)doInstall;
 - (void)flash:(NSString *)msg;
@@ -1385,6 +1685,24 @@ static BOOL XCNameOK(NSString *s) {
     self.crumbLbl.textAlignment = NSTextAlignmentRight;
     self.crumbLbl.lineBreakMode = NSLineBreakByTruncatingHead;
     [self.tabBar addSubview:self.crumbLbl];
+
+    self.settingsBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.settingsBtn setTitle:@"⚙ 设置" forState:UIControlStateNormal];
+    [self.settingsBtn setTitleColor:XCDim() forState:UIControlStateNormal];
+    self.settingsBtn.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+    [self.settingsBtn addTarget:self action:@selector(onSettings)
+               forControlEvents:UIControlEventTouchUpInside];
+    [self.tabBar addSubview:self.settingsBtn];
+
+    // 补全弹窗（浮在编辑器上面，按光标定位）
+    self.compBox = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 210, 100)];
+    self.compBox.backgroundColor = XCBar2();
+    self.compBox.layer.cornerRadius = 6;
+    self.compBox.layer.borderWidth = 0.5;
+    self.compBox.layer.borderColor = XCAccent().CGColor;
+    self.compBox.clipsToBounds = YES;
+    self.compBox.hidden = YES;
+    [self.view addSubview:self.compBox];
 
     // ---- 行号 + 编辑器 ----
     self.gutter = [[XCGutterView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
@@ -1565,7 +1883,8 @@ static BOOL XCNameOK(NSString *s) {
 
     self.tabBar.frame = CGRectMake(sideW, bodyTop, W - sideW, tabH);
     self.tabLbl.frame = CGRectMake(0, 0, 120, tabH);
-    self.crumbLbl.frame = CGRectMake(124, 0, MAX(0, W - sideW - 124 - 8), tabH);
+    self.crumbLbl.frame = CGRectMake(124, 0, MAX(0, W - sideW - 124 - 82), tabH);
+    self.settingsBtn.frame = CGRectMake(W - 76, 0, 68, tabH);
 
     self.gutter.frame = CGRectMake(sideW, bodyTop + tabH, 40, MAX(0, bodyH - tabH));
     self.editor.frame = CGRectMake(sideW + 40, bodyTop + tabH, MAX(0, W - sideW - 40),
@@ -1868,7 +2187,150 @@ static BOOL XCNameOK(NSString *s) {
     return [file stringByDeletingLastPathComponent];
 }
 
+#pragma mark - 补全（Xcode 那个下拉）
+
+- (NSString *)wordBeforeCaret {
+    UITextView *tv = self.editor;
+    UITextRange *r = tv.selectedTextRange;
+    if (!r || !r.isEmpty) return nil;
+    NSInteger loc = [tv offsetFromPosition:tv.beginningOfDocument toPosition:r.start];
+    NSString *t = tv.text ?: @"";
+    if (loc <= 0 || loc > (NSInteger)t.length) return nil;
+    NSInteger i = loc;
+    while (i > 0 && XCIsWordChar([t characterAtIndex:(NSUInteger)(i - 1)])) i--;
+    if (i == loc) return nil;
+    self.compRange = NSMakeRange((NSUInteger)i, (NSUInteger)(loc - i));
+    return [t substringWithRange:self.compRange];
+}
+
+- (NSArray<NSString *> *)completionCandidatesFor:(NSString *)prefix {
+    static NSArray<NSString *> *kw = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        kw = @[@"UIView", @"UIViewController", @"UIWindow", @"UILabel", @"UIButton",
+               @"UITableView", @"UIImage", @"UIColor", @"UIFont", @"UIScreen",
+               @"UIApplication", @"UIAlertController", @"UIAlertAction", @"UIScrollView",
+               @"UITextView", @"UITextField", @"UIStackView", @"UISegmentedControl",
+               @"NSObject", @"NSString", @"NSMutableArray", @"NSArray", @"NSDictionary",
+               @"NSMutableDictionary", @"NSUserDefaults", @"NSNotificationCenter", @"NSError",
+               @"NSFileManager", @"NSData", @"NSDate", @"NSDateFormatter", @"NSRegularExpression",
+               @"alloc", @"init", @"initWithFrame", @"frame", @"bounds", @"center",
+               @"backgroundColor", @"textColor", @"font", @"text", @"numberOfLines",
+               @"addSubview", @"addTarget", @"forControlEvents", @"setTitle", @"setTitleColor",
+               @"translatesAutoresizingMaskIntoConstraints", @"activateConstraints",
+               @"constraintEqualToAnchor", @"constraintEqualToConstant", @"setNeedsLayout",
+               @"layoutIfNeeded", @"reloadData", @"delegate", @"dataSource", @"viewDidLoad",
+               @"removeFromSuperview", @"stringWithFormat", @"stringByAppendingPathComponent",
+               @"objectForKey", @"setObject", @"dispatch_once", @"dispatch_async",
+               @"@interface", @"@implementation", @"@end", @"@property", @"#import", @"#include"];
+    });
+
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSString *s in kw) {
+        if ([s hasPrefix:prefix] && ![seen containsObject:s]) {
+            [out addObject:s];
+            [seen addObject:s];
+        }
+    }
+    // 再把当前文件里的词加进来（自己写的方法名、变量名也能补）
+    NSString *txt = self.editor.text ?: @"";
+    NSUInteger cap = MIN(txt.length, (NSUInteger)40000);
+    NSRegularExpression *re = [NSRegularExpression
+        regularExpressionWithPattern:@"[A-Za-z_][A-Za-z0-9_]{2,}" options:0 error:NULL];
+    NSInteger added = 0;
+    for (NSTextCheckingResult *m in [re matchesInString:txt options:0 range:NSMakeRange(0, cap)]) {
+        NSString *w = [txt substringWithRange:m.range];
+        if (![w hasPrefix:prefix] || [seen containsObject:w]) continue;
+        [out addObject:w];
+        [seen addObject:w];
+        if (++added >= 40) break;
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        if (a.length != b.length) return (a.length < b.length) ? NSOrderedAscending : NSOrderedDescending;
+        return [a compare:b];
+    }];
+    if (out.count > 6) return [out subarrayWithRange:NSMakeRange(0, 6)];
+    return out;
+}
+
+- (void)scheduleCompletions {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                             selector:@selector(updateCompletions)
+                                               object:nil];
+    [self performSelector:@selector(updateCompletions) withObject:nil afterDelay:0.12];
+}
+
+- (void)updateCompletions {
+    if (!self.editor.isFirstResponder) { [self hideCompletions]; return; }
+    NSString *w = [self wordBeforeCaret];
+    if (w.length < 2) { [self hideCompletions]; return; }
+    NSArray<NSString *> *cands = [self completionCandidatesFor:w];
+    if (!cands.count) { [self hideCompletions]; return; }
+    self.compItems = cands;
+
+    UITextRange *r = self.editor.selectedTextRange;
+    CGRect caret = [self.editor caretRectForPosition:r.end];
+    CGFloat lineH = 23, boxW = 216;
+    CGFloat boxH = cands.count * lineH + 4;
+    CGRect ef = self.editor.frame;
+    CGFloat x = ef.origin.x + caret.origin.x + 2;
+    CGFloat y = ef.origin.y + caret.origin.y + caret.size.height + 2;
+    if (x + boxW > self.view.bounds.size.width - 6) x = self.view.bounds.size.width - 6 - boxW;
+    if (x < 4) x = 4;
+    CGFloat limitY = self.status.frame.origin.y - 4;
+    if (y + boxH > limitY) y = limitY - boxH;
+    if (y < ef.origin.y) y = ef.origin.y;
+
+    for (UIView *v in self.compBox.subviews) [v removeFromSuperview];
+    for (NSUInteger i = 0; i < cands.count; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(1, 2 + i * lineH, boxW - 2, lineH);
+        b.tag = (NSInteger)i;
+        [b setTitle:cands[i] forState:UIControlStateNormal];
+        [b setTitleColor:XCText() forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+        b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        b.contentEdgeInsets = UIEdgeInsetsMake(0, 8, 0, 8);
+        [b addTarget:self action:@selector(onCompTap:) forControlEvents:UIControlEventTouchUpInside];
+        [self.compBox addSubview:b];
+    }
+    self.compBox.frame = CGRectMake(x, y, boxW, boxH);
+    self.compBox.hidden = NO;
+    self.compVisible = YES;
+    [self.view bringSubviewToFront:self.compBox];
+}
+
+- (void)hideCompletions {
+    if (!self.compVisible) {
+        self.compBox.hidden = YES;
+        return;
+    }
+    self.compVisible = NO;
+    self.compBox.hidden = YES;
+}
+
+- (void)onCompTap:(UIButton *)b {
+    if (b.tag < 0 || b.tag >= (NSInteger)self.compItems.count) return;
+    [self insertCompletion:self.compItems[(NSUInteger)b.tag]];
+}
+
+- (void)insertCompletion:(NSString *)s {
+    if (!s.length) return;
+    UITextView *tv = self.editor;
+    NSRange r = self.compRange;
+    if (NSMaxRange(r) > tv.text.length) return;
+    tv.text = [tv.text stringByReplacingCharactersInRange:r withString:s];
+    NSUInteger caret = r.location + s.length;
+    tv.selectedRange = NSMakeRange(MIN(caret, tv.text.length), 0);
+    self.dirty = YES;
+    [self.gutter setNeedsDisplay];
+    [self updateStatus];
+    [self hideCompletions];
+}
+
 #pragma mark - 语法着色
+
 
 - (void)textViewDidChange:(UITextView *)textView {
     self.dirty = YES;
@@ -1883,10 +2345,26 @@ static BOOL XCNameOK(NSString *s) {
                                              selector:@selector(saveUIState)
                                                object:nil];
     [self performSelector:@selector(saveUIState) withObject:nil afterDelay:1.0];
+    [self scheduleCompletions];
 }
 
 - (void)textViewDidEndEditing:(UITextView *)textView {
     [self saveUIState];
+    [self hideCompletions];
+}
+
+- (void)textViewDidChangeSelection:(UITextView *)textView {
+    if (textView == self.editor) [self scheduleCompletions];
+}
+
+// 补全弹窗开着时按回车 = 选中第一条，而不是换行（Xcode 也是这个手感）
+- (BOOL)textView:(UITextView *)textView shouldChangeTextInRange:(NSRange)range
+                                              replacementText:(NSString *)text {
+    if (self.compVisible && [text isEqualToString:@"\n"] && self.compItems.count) {
+        [self insertCompletion:self.compItems.firstObject];
+        return NO;
+    }
+    return YES;
 }
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
@@ -2256,6 +2734,47 @@ static NSString *const XCStateKey = @"XCPadUIState";
 }
 
 #pragma mark - 构建
+
+- (void)onSettings {
+    NSString *root = self.projectRoot ?: self.listDir;
+    if (!root || !XCIsDir(root)) {
+        [self alertTitle:@"先打开一个项目" message:@"左边点进项目目录（有 xc_build.sh 或 Makefile 的那层），再点 ⚙ 设置"];
+        return;
+    }
+    XCProjectSettingsController *s = [[XCProjectSettingsController alloc] init];
+    s.root = root;
+    s.arch = self.buildArch ?: @"arm64";
+    s.route = self.routeChoice ?: @"auto";
+    __weak typeof(self) weakSelf = self;
+    s.onArch = ^(NSString *a) {
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (!self2) return;
+        self2.buildArch = a;
+        [self2 logLine:[NSString stringWithFormat:@"架构 → %@", a] color:XCDim()];
+        [self2 updateStatus];
+        [self2 saveUIState];
+    };
+    s.onRoute = ^(NSString *r) {
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (!self2) return;
+        self2.routeChoice = r;
+        [self2 refreshRouteBtn];
+        [self2 updateStatus];
+        [self2 logLine:[NSString stringWithFormat:@"路线 → %@", [self2 routeLabel]] color:XCDim()];
+    };
+    s.onSdk = ^{
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (!self2) return;
+        NSString *sc = XCReadText(@"/var/jb/opt/xcpad/sdk.choice");
+        sc = [(sc ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        self2.sdkLabel = sc.length ? [NSString stringWithFormat:@"SDK %@", [sc lastPathComponent]]
+                                   : @"SDK 自动";
+        [self2 updateStatus];
+        [self2 logLine:@"SDK 已切换（下一次构建生效）" color:XCDim()];
+    };
+    s.modalPresentationStyle = UIModalPresentationFormSheet;
+    [self presentViewController:s animated:YES completion:nil];
+}
 
 - (void)setBuildStatus:(NSString *)text color:(UIColor *)c {
     self.statusPill.text = text;
