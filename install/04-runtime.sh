@@ -32,6 +32,11 @@ cp -R "$KIT/tools/web/."   /var/jb/opt/xcpad/tools/web/
 chmod 0755 /var/jb/usr/bin/xcp /var/jb/usr/bin/xcp-serve
 chmod 0755 /var/jb/opt/xcpad/tools/xcpd.py /var/jb/opt/xcpad/tools/ipa.py
 
+echo "== 安装脚本（App 里提示的路径要能对上）"
+mkdir -p /var/jb/opt/xcpad/install
+cp "$KIT"/install/*.sh /var/jb/opt/xcpad/install/ 2>/dev/null || true
+chmod 0755 /var/jb/opt/xcpad/install/*.sh 2>/dev/null || true
+
 echo "== 示例项目"
 sedi() {
   if sed --version >/dev/null 2>&1; then sed -i "$@"; else sed -i '' "$@"; fi

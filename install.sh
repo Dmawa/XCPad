@@ -31,6 +31,9 @@ sh install/01-toolchain.sh
 sh install/02-sdk.sh $SDK_ARG
 sh install/03-theos.sh
 sh install/04-runtime.sh
+# 形态 C：编译特权必须待在守护进程里（报告 4.4 / 7）。
+# 没 python3 或 launchd 不通时不致命，跳过即可，App 里会指路。
+sh install/05-daemon.sh || echo "!! 守护进程没装上，App 构建前先手动 xcp-serve start"
 
 if [ "$MODE_IDE" = "1" ]; then
   sh ide/build-ide.sh $IDE_ARG

@@ -33,7 +33,7 @@ static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
 static NSString *const XCJB       = @"/var/jb";                  // rootless 根
-static NSString *const XCVer      = @"v0.12-noshell";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.13-daemon";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -3246,10 +3246,10 @@ static NSString *const XCStateKey = @"XCPadUIState";
              message:[NSString stringWithFormat:
         @"本地起不了 sh、没有可用 clang、守护进程也没开。\n\n%@\n\n"
         @"能编的两条路，挑一条：\n\n"
-        @"一、开守护进程（不用重装，最省事）\n"
-        @"  在 NewTerm 里跑：\n"
-        @"    xcp-serve start\n"
-        @"    xcp doctor\n"
+        @"一、装常驻守护进程（推荐：一次装好，开机自启）\n"
+        @"  在 NewTerm 里跑一次：\n"
+        @"    sh /var/jb/opt/xcpad/install/05-daemon.sh\n"
+        @"  临时起一次也行：xcp-serve start（重启就没了）\n"
         @"  回来再点「构建」，App 会自动走 127.0.0.1:8231。\n\n"
         @"二、装成越狱形态（App 自己就能编）\n"
         @"  cp -R XCPad.app /var/jb/Applications/\n"

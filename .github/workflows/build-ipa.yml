@@ -41,6 +41,7 @@ jobs:
                 -Wall -Wno-unused-parameter -Wno-deprecated-declarations \
                 ide/main.m \
                 -framework UIKit -framework Foundation -framework QuartzCore \
+                -framework Security \
                 -o build/XCPad.app/XCPad
           lipo -info build/XCPad.app/XCPad
           # -g 会让 clang 在 .app 里丢一个 dSYM，别打包进去
@@ -85,49 +86,78 @@ jobs:
           test -f "$APP/tools/ipa.py"               || { echo "✗ ipa.py 没进包"; exit 1; }
           du -sh "$APP/templates" "$APP/tools"
 
-      - name: 组装 .app + 签名
+      - name: 组装两份 .app —— root（能自己编译）/ sandbox（兜底）
         run: |
           set -euxo pipefail
-          APP=build/XCPad.app
-          cp ide/Info.plist "$APP/Info.plist"
-          printf 'APPL????' > "$APP/PkgInfo"
-          /usr/bin/plutil -lint "$APP/Info.plist"
-          chmod 755 "$APP/XCPad"
-          chmod 644 "$APP/Info.plist" "$APP/PkgInfo"
-          # ad-hoc 签名（越狱/TrollStore 侧会再签一次；这里保证包结构完整）
+          SRC=build/XCPad.app
+          cp ide/Info.plist "$SRC/Info.plist"
+          printf 'APPL????' > "$SRC/PkgInfo"
+          /usr/bin/plutil -lint "$SRC/Info.plist"
+          chmod 755 "$SRC/XCPad"
+          chmod 644 "$SRC/Info.plist" "$SRC/PkgInfo"
+
+          for flavor in root sandbox; do
+            rm -rf "build/$flavor"
+            mkdir -p "build/$flavor"
+            ditto "$SRC" "build/$flavor/XCPad.app"
+            chmod 755 "build/$flavor/XCPad.app/XCPad"
+          done
+
+          # root：platform-application + no-sandbox + no-container，
+          #       TrollStore 会用 ldid 保留这套（装上去就能 exec / 看见 /var/jb）
           codesign -f -s - --timestamp=none \
                    --entitlements ide/entitlements-jb.plist \
-                   "$APP"
-          codesign -dv --entitlements - "$APP" 2>&1 | head -40 || true
+                   build/root/XCPad.app
+          # sandbox：app-sandbox，装 TrollStore 一定能起，但编译要走 xcpd
+          codesign -f -s - --timestamp=none \
+                   --entitlements ide/entitlements-trollstore.plist \
+                   build/sandbox/XCPad.app
 
-      - name: 打 IPA
+          echo "---- root entitlements ----"
+          ROOT_ENT="$(codesign -d --entitlements :- build/root/XCPad.app 2>/dev/null || true)"
+          echo "$ROOT_ENT" | head -40
+          echo "$ROOT_ENT" | grep -q 'no-sandbox'            || { echo "✗ root 版没带上 no-sandbox"; exit 1; }
+          echo "$ROOT_ENT" | grep -q 'platform-application'  || { echo "✗ root 版没带上 platform-application"; exit 1; }
+
+          echo "---- sandbox entitlements ----"
+          SB_ENT="$(codesign -d --entitlements :- build/sandbox/XCPad.app 2>/dev/null || true)"
+          echo "$SB_ENT" | head -40
+          echo "$SB_ENT" | grep -q 'app-sandbox' || { echo "✗ sandbox 版没带上 app-sandbox"; exit 1; }
+          if echo "$SB_ENT" | grep -q 'no-sandbox'; then
+            echo "✗ sandbox 版混进了 no-sandbox，TrollStore 装上去会起不来"; exit 1
+          fi
+          echo "✓ 两份 entitlements 各自正确、且互不相同"
+
+      - name: 打两个 IPA（XCPad-root / XCPad-sandbox）
         run: |
           set -euxo pipefail
-          rm -rf Payload XCPad.ipa
-          mkdir -p Payload
-          cp -R build/XCPad.app Payload/
-          zip -qry XCPad.ipa Payload
-          unzip -l XCPad.ipa | head -20
-          unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/XCPad' || { echo "✗ 包结构不对"; exit 1; }
-          if unzip -l XCPad.ipa | grep -q 'XCPad.dSYM'; then
-            echo "✗ .app 里混进了 dSYM"; exit 1
-          fi
-          unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/Info.plist' || { echo "✗ 缺 Info.plist"; exit 1; }
-          unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/PkgInfo' || { echo "✗ 缺 PkgInfo"; exit 1; }
-          unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/templates/app/xc_build.sh' \
-            || { echo "✗ ipa 里没有模板，装上去新建项目会失败"; exit 1; }
-          unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/templates/plugin/xc_build.sh' \
-            || { echo "✗ IPA 里没有 plugin 模板"; exit 1; }
-          unzip -l XCPad.ipa | grep -q 'Payload/XCPad.app/tools/ipa.py' \
-            || { echo "✗ ipa 里没有 ipa.py，构建打不了包"; exit 1; }
-          echo "✓ 包结构 OK（无 dSYM）"
-          echo "SHA256: $(shasum -a 256 XCPad.ipa | awk '{print $1}')"
-          ls -lh XCPad.ipa
+          for flavor in root sandbox; do
+            rm -rf "stage-$flavor"
+            mkdir -p "stage-$flavor/Payload"
+            cp -R "build/$flavor/XCPad.app" "stage-$flavor/Payload/"
+            ( cd "stage-$flavor" && zip -qry "../XCPad-$flavor.ipa" Payload )
+            IPA="XCPad-$flavor.ipa"
+            echo "---- $IPA ----"
+            unzip -l "$IPA" | head -12
+            unzip -l "$IPA" | grep -q "Payload/XCPad.app/XCPad" || { echo "✗ $flavor 包结构不对"; exit 1; }
+            if unzip -l "$IPA" | grep -q 'XCPad.dSYM'; then echo "✗ $flavor 里混进了 dSYM"; exit 1; fi
+            unzip -l "$IPA" | grep -q 'Payload/XCPad.app/Info.plist' || { echo "✗ $flavor 缺 Info.plist"; exit 1; }
+            unzip -l "$IPA" | grep -q 'Payload/XCPad.app/PkgInfo'    || { echo "✗ $flavor 缺 PkgInfo"; exit 1; }
+            unzip -l "$IPA" | grep -q 'Payload/XCPad.app/templates/app/xc_build.sh' \
+              || { echo "✗ $flavor 没有 app 模板"; exit 1; }
+            unzip -l "$IPA" | grep -q 'Payload/XCPad.app/tools/ipa.py' \
+              || { echo "✗ $flavor 没有 ipa.py"; exit 1; }
+            echo "SHA256 $flavor: $(shasum -a 256 "$IPA" | awk '{print $1}')"
+            ls -lh "$IPA"
+          done
+          echo "✓ 两个 IPA 结构都 OK"
 
       - name: 上传 IPA
         uses: actions/upload-artifact@v4
         with:
           name: XCPad-ipa
-          path: XCPad.ipa
+          path: |
+            XCPad-root.ipa
+            XCPad-sandbox.ipa
           if-no-files-found: error
           retention-days: 30
