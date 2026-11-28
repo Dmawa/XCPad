@@ -1,0 +1,80 @@
+name: iSH Smoke
+
+# 只干一件事：证明「沙盒进程内能 boot 一次 Linux」。
+# 这是路线 B（非越狱设备）的第一道门，跑通了才值得往上接 rootfs 和 Theos。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/ishsmoke/**'
+      - '.github/workflows/ish-smoke.yml'
+
+jobs:
+  smoke:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 拉 IshEmbed 发布资产（内核 + rootfs）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -x
+          mkdir -p /tmp/ish
+          gh release download v0.3.3 -R Lolendor/ish-arm64-pkg \
+            -p 'libIshKernel.xcframework.zip' -p 'fs.tar.gz' -D /tmp/ish
+          ls -l /tmp/ish
+          unzip -q /tmp/ish/libIshKernel.xcframework.zip -d /tmp/ish
+          mkdir -p /tmp/rootfs
+          tar -xzf /tmp/ish/fs.tar.gz -C /tmp/rootfs
+          # macOS 打包带出来的 AppleDouble 垃圾，guest 里没用还占地方
+          find /tmp/rootfs -name '._*' -delete
+          echo "fakefs 根：/tmp/rootfs/fs"
+          ls -la /tmp/rootfs/fs | head -20
+          du -sh /tmp/rootfs
+
+      - name: 编 smoke（ios-arm64-simulator 切片）
+        run: |
+          set -x
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          XC=/tmp/ish/libIshKernel.xcframework
+          ls -l "$XC/ios-arm64-simulator/libIshKernel.a"
+          clang -target arm64-apple-ios16.0-simulator -isysroot "$SDK" \
+            -O1 -g -Wall -Wno-unused-parameter \
+            -I tools/ishsmoke \
+            tools/ishsmoke/ishsmoke.c \
+            "$XC/ios-arm64-simulator/libIshKernel.a" \
+            -lsqlite3 -lz -o /tmp/ishsmoke
+          file /tmp/ishsmoke
+          codesign -s - -f /tmp/ishsmoke || true
+
+      - name: 起模拟器，在里面 spawn 探针
+        run: |
+          set -x
+          DEV=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          for k,v in d.items():
+              for x in v:
+                  if 'iPhone' in x['name']:
+                      print(x['udid']); raise SystemExit
+          raise SystemExit('没有可用的 iPhone 模拟器')
+          ")
+          echo "device=$DEV"
+          xcrun simctl boot "$DEV" 2>/dev/null || true
+          xcrun simctl bootstatus "$DEV" -b
+          set +e
+          xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs 2>&1 | tee /tmp/smoke.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "---- smoke exit=$rc ----"
+          exit $rc
+
+      - name: 留存日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ish-smoke-log
+          path: /tmp/smoke.log
+          if-no-files-found: warn
