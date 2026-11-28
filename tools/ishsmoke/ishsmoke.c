@@ -752,16 +752,24 @@ int main(int argc, char **argv) {
             return 13;
         }
 
-        char script[2048];
+        char script[4096];
         snprintf(script, sizeof script,
-            "set -e; mkdir -p /opt /tmp /var/mobile; "
+            "set -e; mkdir -p /opt /tmp /var/mobile /usr/share/SDKs; "
             "head -c %ld > /tmp/theos.tar; "
             "echo '[theos] 解包…'; "
             "tar -xf /tmp/theos.tar -C /opt; "
             "test -d /opt/theos || { echo NO-THEOS-DIR; exit 1; }; "
             "mkdir -p /opt/theos/sdks /opt/theos/toolchain/linux/iphone/bin; "
-            "[ -d /opt/sdk/iPhoneOS16.5.sdk ] && ln -sfn /opt/sdk/iPhoneOS16.5.sdk "
-            "/opt/theos/sdks/iPhoneOS16.5.sdk; "
+            /* 工程的脚本会按自己期望的版本号找 SDK（16.4/17.0/…），一律指到同一个
+             * iPhoneOS16.5.sdk。注意 16.5 自己是真目录，不能进这个循环，
+             * 否则 ln -sfn 会在真目录里再建一个同名链接。 */
+            "for v in 15.6 16.0 16.4 17.0 17.5 18.0; do "
+            "ln -sfn /opt/sdk/iPhoneOS16.5.sdk /opt/sdk/iPhoneOS$v.sdk; "
+            "ln -sfn /opt/sdk/iPhoneOS16.5.sdk /opt/theos/sdks/iPhoneOS$v.sdk; "
+            "done; "
+            "ln -sfn /opt/sdk/iPhoneOS16.5.sdk /opt/theos/sdks/iPhoneOS16.5.sdk; "
+            /* 越狱侧习惯的路径也备一份，脚本里写死 /usr/share/SDKs 的也能过 */
+            "ln -sfn /opt/sdk/iPhoneOS16.5.sdk /usr/share/SDKs/iPhoneOS.sdk; "
             "ln -sfn /opt/theos /var/mobile/theos; "
             "printf '#!/bin/sh\\nexec /usr/lib/llvm17/bin/clang -fuse-ld=lld "
             "--ld-path=/usr/bin/ld64.lld \"$@\"\\n' > /opt/theos/toolchain/linux/iphone/bin/clang; "
