@@ -29,6 +29,14 @@ typedef void (^XCIBuildDoneBlock)(int status);
 // 同步 boot（内部会转到后台线程等，不占调用线程的 main queue）。已 boot 过就直接返回 YES。
 - (BOOL)ensureBooted:(NSString *)rootfsPath reason:(NSString *_Nullable *_Nullable)reason;
 
+// 一次性预置工具链：guest 里 apk 装 clang17/lld，宿主把 SDK 与 ldid 推进去，
+// guest 里解包 + 装 ldid + 写 clang 包装脚本（追加 -fuse-ld=lld --ld-path=/usr/bin/ld64.lld），
+// 最后 touch /opt/.xcpad-ready 做标记。已就绪时直接 done(XCIStatusOK)。
+- (void)provisionWithSDKArchive:(NSString *)sdkPath
+                     ldidBinary:(NSString *)ldidPath
+                            log:(XCIBuildLogBlock)log
+                           done:(void (^)(int status))done;
+
 // 把 projectDir 下的普通文本文件推到 guest 同名路径，然后跑 command；log/done 在主队列回调。
 - (void)buildProjectAt:(NSString *)projectDir
                command:(NSString *)command

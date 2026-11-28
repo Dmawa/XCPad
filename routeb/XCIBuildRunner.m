@@ -231,7 +231,7 @@ static NSString *XCIQuote(NSString *s) {
             return;
         }
 
-        [self feed:[script dataUsingEncoding:NSUTF8StringEncoding] handle:handle];
+        // 注意：脚本是 argv（-c），绝对不能再从 stdin 喂一遍 —— 否则第一个 head -c 会把脚本正文当文件内容吃走。
         for (NSDictionary *e in entries) {
             if (handle.finished) {
                 break;
@@ -240,6 +240,94 @@ static NSString *XCIQuote(NSString *s) {
         }
         [handle closeInput];
     });
+}
+
+#pragma mark - 工具链预置
+
+// 跑一段脚本，并把 blobs 依次从 stdin 喂进去（脚本里用 head -c N 精确对齐）。
+- (void)runScript:(NSString *)script
+            blobs:(NSArray<NSData *> *)blobs
+              tag:(NSString *)tag
+              log:(XCIBuildLogBlock)log
+             done:(void (^)(int status))done {
+    XCIBuildLogBlock logCb = [log copy];
+    void (^emit)(NSString *) = ^(NSString *line) {
+        if (logCb) dispatch_async(dispatch_get_main_queue(), ^{ logCb(line); });
+    };
+    XCICommandHandle *handle = [[XCIRouteB shared] streamCommand:script
+                                                         onLine:^(NSString *line) {
+        emit(line);
+    }
+                                                     completion:^(NSInteger status, int32_t exitCode) {
+        if (status != XCIStatusOK) {
+            emit([NSString stringWithFormat:@"[B] %@：会话异常 status=%ld", tag, (long)status]);
+            if (done) done((int)status);
+            return;
+        }
+        if (done) done(exitCode);
+    }];
+    if (!handle) {
+        emit([NSString stringWithFormat:@"[B] %@：spawn 失败", tag]);
+        if (done) done(-1);
+        return;
+    }
+    for (NSData *b in blobs) {
+        if (handle.finished) break;
+        [self feed:b handle:handle];
+    }
+    [handle closeInput];
+}
+
+- (void)provisionWithSDKArchive:(NSString *)sdkPath
+                     ldidBinary:(NSString *)ldidPath
+                            log:(XCIBuildLogBlock)log
+                           done:(void (^)(int status))done {
+    XCIBuildLogBlock logCb = [log copy];
+    void (^emit)(NSString *) = ^(NSString *line) {
+        if (logCb) dispatch_async(dispatch_get_main_queue(), ^{ logCb(line); });
+    };
+
+    NSData *sdk = [NSData dataWithContentsOfFile:sdkPath];
+    NSData *ldid = [NSData dataWithContentsOfFile:ldidPath];
+    if (sdk.length == 0 || ldid.length == 0) {
+        emit([NSString stringWithFormat:@"[B] 工具链包不存在：sdk=%lu ldid=%lu",
+              (unsigned long)sdk.length, (unsigned long)ldid.length]);
+        if (done) done(-1);
+        return;
+    }
+
+    NSString *stage1 = [NSString stringWithFormat:
+        @"if [ -f /opt/.xcpad-ready ]; then echo '[B] 工具链已就绪'; exit 0; fi\n"
+         "echo '[B] apk 装 clang17 + lld（约 1 分钟）…'\n"
+         "apk add --no-cache clang17 clang17-libs clang17-headers lld lld-libs llvm17-libs "
+         "make binutils zip 2>&1 | tail -6\n"
+         "mkdir -p /opt/sdk /opt/xcpad/bin /usr/local/bin\n"
+         "head -c %lu > /tmp/sdk.tar.xz\n"
+         "head -c %lu > /tmp/ldid\n",
+        (unsigned long)sdk.length, (unsigned long)ldid.length];
+
+    [self runScript:stage1 blobs:@[ sdk, ldid ] tag:@"预置-1" log:log done:^(int st1) {
+        if (st1 != 0) {
+            emit([NSString stringWithFormat:@"[B] 预置第一步失败（exit %d）", st1]);
+            if (done) done(st1 ?: -1);
+            return;
+        }
+        NSString *stage2 =
+            @"set -e\n"
+             "echo '[B] 解 SDK…'\n"
+             "tar -xJf /tmp/sdk.tar.xz -C /opt/sdk\n"
+             "ls -d /opt/sdk/*.sdk\n"
+             "cp -f /tmp/ldid /usr/local/bin/ldid\n"
+             "chmod 755 /usr/local/bin/ldid\n"
+             "printf '#!/bin/sh\\nexec /usr/lib/llvm17/bin/clang -fuse-ld=lld --ld-path=/usr/bin/ld64.lld \"$@\"\\n' > /opt/xcpad/bin/clang\n"
+             "chmod 755 /opt/xcpad/bin/clang\n"
+             "cp -f /opt/xcpad/bin/clang /opt/xcpad/bin/clang++\n"
+             "touch /opt/.xcpad-ready\n"
+             "echo PROVISION-OK\n";
+        [self runScript:stage2 blobs:@[] tag:@"预置-2" log:log done:^(int st2) {
+            if (done) done(st2);
+        }];
+    }];
 }
 
 // 分块写，块之间让一口气：一次塞大块会撞管道上限。

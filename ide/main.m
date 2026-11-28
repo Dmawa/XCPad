@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.28-routeb-scan";               // 认包用，别删
+static NSString *const XCVer      = @"v0.29-routeb-toolchain";          // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -4865,11 +4865,63 @@ static NSString *const XCStateKey = @"XCPadUIState";
             [self2 finishBuild:-1];
             return;
         }
-        [self2 logLine:@"✓ 内核 boot 完成，开始推送工程文件" color:XCDim()];
-        [runner buildProjectAt:root command:cmd log:^(NSString *line) {
-            [weakSelf handleOutputLine:line];
-        } done:^(int status) {
-            [weakSelf finishBuild:status];
+        [self2 logLine:@"✓ 内核 boot 完成" color:XCDim()];
+
+        // ---- 工具链：SDK 与 ldid 由宿主下好，再推进 guest（guest 里 apk 装 clang17/lld）----
+        NSString *toolDir = [container stringByAppendingPathComponent:@"routeb/tools"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:toolDir
+                                 withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *sdkPath = [toolDir stringByAppendingPathComponent:@"iPhoneOS16.5.sdk.tar.xz"];
+        NSString *ldidPath = [toolDir stringByAppendingPathComponent:@"ldid"];
+
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:sdkPath]) {
+            [self2 logLine:@"下载 iOS SDK 存根（约 17MB）…" color:XCDim()];
+            NSData *d = [NSData dataWithContentsOfURL:
+                [NSURL URLWithString:@"https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"]];
+            if (d.length < 4 * 1024 * 1024) {
+                [self2 logLine:[NSString stringWithFormat:@"✗ SDK 下载失败（%lu 字节）", (unsigned long)d.length]
+                         color:[UIColor systemRedColor]];
+                [self2 finishBuild:-1];
+                return;
+            }
+            [d writeToFile:sdkPath atomically:YES];
+        }
+        if (![fm fileExistsAtPath:ldidPath]) {
+            [self2 logLine:@"下载 ldid（约 3MB）…" color:XCDim()];
+            NSData *d = [NSData dataWithContentsOfURL:
+                [NSURL URLWithString:@"https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_aarch64"]];
+            if (d.length < 512 * 1024) {
+                [self2 logLine:[NSString stringWithFormat:@"✗ ldid 下载失败（%lu 字节）", (unsigned long)d.length]
+                         color:[UIColor systemRedColor]];
+                [self2 finishBuild:-1];
+                return;
+            }
+            [d writeToFile:ldidPath atomically:YES];
+        }
+
+        [runner provisionWithSDKArchive:sdkPath ldidBinary:ldidPath
+                                    log:^(NSString *line) { [weakSelf handleOutputLine:line]; }
+                                   done:^(int pst) {
+            __strong typeof(weakSelf) self3 = weakSelf;
+            if (!self3) { return; }
+            if (pst != 0) {
+                [self3 logLine:[NSString stringWithFormat:@"✗ 工具链预置失败（exit %d）", pst]
+                         color:[UIColor systemRedColor]];
+                [self3 finishBuild:pst];
+                return;
+            }
+            [self3 logLine:@"✓ 工具链就绪，开始推工程文件" color:XCDim()];
+            // 构建时把 clang 包装脚本放到 PATH 最前，SDK 走环境变量——项目模板一行都不用改
+            NSString *envPrefix =
+                @"PATH=/opt/xcpad/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "
+                 "SDK=/opt/sdk/iPhoneOS16.5.sdk ";
+            NSString *cmd2 = [envPrefix stringByAppendingString:cmd];
+            [runner buildProjectAt:root command:cmd2 log:^(NSString *line) {
+                [weakSelf handleOutputLine:line];
+            } done:^(int status) {
+                [weakSelf finishBuild:status];
+            }];
         }];
     });
 }
