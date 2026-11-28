@@ -13,6 +13,10 @@
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#include <zlib.h>
+
+static NSString *gXCDaemonSdk = nil;    // 选中的 SDK（走 xcpd 编译时带过去）
+
 #import <Foundation/Foundation.h>
 #import <spawn.h>
 #import <sys/wait.h>
@@ -33,7 +37,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.20-ui";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.21-kit";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -1003,6 +1007,7 @@ typedef void (^XCDoneBlock)(int status);
           onDone:(void (^)(int code))onDone {
     NSDictionary *body = @{@"dir" : (dir ?: @""),
                            @"route" : (route ?: @"auto"),
+                           @"sdk" : (gXCDaemonSdk ?: @""),
                            @"install" : @(install)};
     NSData *bd = [NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
     NSURL *u = [NSURL URLWithString:[self.base stringByAppendingString:@"/api/build"]];
@@ -1099,6 +1104,676 @@ typedef void (^XCDoneBlock)(int status);
 @end
 
 // ---------------------------------------------------------------------------
+static NSString *XCPickedSDK(void) {
+    NSString *v = [[NSUserDefaults standardUserDefaults] stringForKey:@"XCPadSDK"];
+    if (v.length) return v;
+    v = [(XCReadText(@"/var/jb/opt/xcpad/sdk.choice") ?: @"")
+         stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return v.length ? v : nil;
+}
+
+// ---------------------------------------------------------------------------
+// 自绘弹窗（XCSheetController）
+//   系统 UIAlertController 弹出来是浅色圆角 + 系统字体，跟 Xcode 暗色壳子打架，
+//   所以从 v0.21 起全部自己画：暗面板 / 发丝分隔 / 蓝色主按钮 / 同款等宽字。
+// ---------------------------------------------------------------------------
+typedef void (^XCSheetPick)(NSInteger index);
+typedef void (^XCSheetDone)(NSString *text);
+
+@interface XCSheetController : UIViewController <UITextFieldDelegate>
+@property (nonatomic, copy) NSString *headTitle;
+@property (nonatomic, copy) NSString *headMsg;
+@property (nonatomic, copy) NSArray<NSString *> *items;
+@property (nonatomic, copy) NSString *okTitle;
+@property (nonatomic, copy) NSString *placeholder;
+@property (nonatomic, copy) NSString *textValue;
+@property (nonatomic, copy) XCSheetPick onPick;
+@property (nonatomic, copy) XCSheetDone onText;
+@property (nonatomic, assign) BOOL progressMode;
+@property (nonatomic, strong) UIView *panel;
+@property (nonatomic, strong) UIScrollView *scroll;
+@property (nonatomic, strong) UITextField *field;
+@property (nonatomic, strong) UILabel *progLbl;
+@property (nonatomic, strong) UIProgressView *progBar;
+@property (nonatomic, strong) NSMutableArray<UIView *> *rows;
+@property (nonatomic, assign) CGFloat panelW;
+@property (nonatomic, assign) CGFloat panelH;
+@property (nonatomic, assign) BOOL closing;
+- (void)dismissSoft;
+- (void)setProgress:(double)p text:(NSString *)t;
+@end
+
+@implementation XCSheetController
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _rows = [NSMutableArray array];
+        self.modalPresentationStyle = UIModalPresentationOverFullScreen;
+        self.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+
+    UIView *dim = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.52];
+    dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    dim.tag = 9001;
+    [self.view addSubview:dim];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                        action:@selector(onDimTap)];
+    [dim addGestureRecognizer:tap];
+
+    self.panel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+    self.panel.backgroundColor = XCNavHead();
+    self.panel.layer.cornerRadius = 14;
+    self.panel.layer.borderWidth = 0.5;
+    self.panel.layer.borderColor = XCLine().CGColor;
+    self.panel.clipsToBounds = YES;
+    [self.view addSubview:self.panel];
+
+    if (self.headTitle.length) {
+        UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+        t.text = self.headTitle;
+        t.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        t.textColor = XCText();
+        t.tag = 9002;
+        [self.panel addSubview:t];
+    }
+    if (self.headMsg.length) {
+        UILabel *m = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+        m.text = self.headMsg;
+        m.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+        m.textColor = XCDim();
+        m.numberOfLines = 0;
+        m.tag = 9003;
+        [self.panel addSubview:m];
+    }
+
+    if (self.items.count) {
+        self.scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+        self.scroll.showsVerticalScrollIndicator = YES;
+        self.scroll.tag = 9004;
+        [self.panel addSubview:self.scroll];
+        for (NSUInteger i = 0; i < self.items.count; i++) {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+            b.tag = (NSInteger)i;
+            b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+            b.titleEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 14);
+            b.titleLabel.font = [UIFont monospacedSystemFontOfSize:12.5 weight:UIFontWeightRegular];
+            [b setTitle:self.items[i] forState:UIControlStateNormal];
+            [b setTitleColor:XCText() forState:UIControlStateNormal];
+            [b setTitleColor:XCAccent() forState:UIControlStateHighlighted];
+            [b addTarget:self action:@selector(onRow:) forControlEvents:UIControlEventTouchUpInside];
+            [self.scroll addSubview:b];
+            [self.rows addObject:b];
+        }
+    }
+
+    if (self.placeholder) {
+        self.field = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+        self.field.placeholder = self.placeholder;
+        self.field.text = self.textValue;
+        self.field.font = [UIFont monospacedSystemFontOfSize:13.5 weight:UIFontWeightRegular];
+        self.field.textColor = XCText();
+        self.field.backgroundColor = XCBg();
+        self.field.layer.cornerRadius = 7;
+        self.field.layer.borderWidth = 0.5;
+        self.field.layer.borderColor = XCLine().CGColor;
+        self.field.autocorrectionType = UITextAutocorrectionTypeNo;
+        self.field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        self.field.spellCheckingType = UITextSpellCheckingTypeNo;
+        self.field.returnKeyType = UIReturnKeyDone;
+        self.field.delegate = self;
+        UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 36)];
+        self.field.leftView = pad;
+        self.field.leftViewMode = UITextFieldViewModeAlways;
+        self.field.tag = 9005;
+        [self.panel addSubview:self.field];
+    }
+
+    if (self.progressMode) {
+        self.progLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+        self.progLbl.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+        self.progLbl.textColor = XCDim();
+        self.progLbl.text = @"准备中…";
+        self.progLbl.tag = 9006;
+        [self.panel addSubview:self.progLbl];
+
+        self.progBar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+        self.progBar.progressTintColor = XCAccent();
+        self.progBar.trackTintColor = XCBar();
+        self.progBar.tag = 9007;
+        [self.panel addSubview:self.progBar];
+    } else if (self.okTitle.length || self.items.count || self.field) {
+        UIButton *cancel = [UIButton buttonWithType:UIButtonTypeCustom];
+        cancel.tag = 9101;
+        [cancel setTitle:@"取消" forState:UIControlStateNormal];
+        [cancel setTitleColor:XCText() forState:UIControlStateNormal];
+        cancel.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        cancel.backgroundColor = XCBar2();
+        cancel.layer.cornerRadius = 7;
+        [cancel addTarget:self action:@selector(onCancel) forControlEvents:UIControlEventTouchUpInside];
+        [self.panel addSubview:cancel];
+
+        if (self.okTitle.length) {
+            UIButton *ok = [UIButton buttonWithType:UIButtonTypeCustom];
+            ok.tag = 9102;
+            [ok setTitle:self.okTitle forState:UIControlStateNormal];
+            [ok setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            ok.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+            ok.backgroundColor = XCAccent();
+            ok.layer.cornerRadius = 7;
+            [ok addTarget:self action:@selector(onOK) forControlEvents:UIControlEventTouchUpInside];
+            [self.panel addSubview:ok];
+        }
+    }
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (self.field && !self.progressMode) [self.field becomeFirstResponder];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect vb = self.view.bounds;
+    UIView *dim = [self.view viewWithTag:9001];
+    dim.frame = vb;
+
+    CGFloat pad = 18.0;
+    CGFloat w = MIN(520.0, vb.size.width - 48.0);
+    if (w < 240.0) w = vb.size.width - 32.0;
+    CGFloat innerW = w - pad * 2;
+
+    UILabel *title = (UILabel *)[self.panel viewWithTag:9002];
+    UILabel *msg = (UILabel *)[self.panel viewWithTag:9003];
+    CGFloat msgH = 0;
+    if (msg.text.length) {
+        CGSize sz = [msg sizeThatFits:CGSizeMake(innerW, 400)];
+        msgH = ceil(sz.height);
+    }
+    CGFloat rowsH = 0;
+    if (self.rows.count) rowsH = MIN(self.rows.count * 40.0, vb.size.height * 0.50);
+    CGFloat fieldH = self.field ? 40.0 : 0;
+    CGFloat progH = self.progressMode ? 52.0 : 0;
+    CGFloat btnH = self.progressMode ? 0.0 : 42.0;
+
+    CGFloat h = pad;
+    if (title) h += 22;
+    if (msgH > 0) h += msgH + 8;
+    if (rowsH > 0) h += rowsH + 10;
+    if (fieldH > 0) h += fieldH + 10;
+    if (progH > 0) h += progH;
+    if (btnH > 0) h += btnH;
+    h += pad;
+
+    self.panelW = w;
+    self.panelH = h;
+    self.panel.frame = CGRectMake(floor((vb.size.width - w) / 2.0),
+                                  floor((vb.size.height - h) / 2.0), w, h);
+
+    CGFloat y = pad;
+    if (title) { title.frame = CGRectMake(pad, y, innerW, 22); y += 22; }
+    if (msgH > 0) { msg.frame = CGRectMake(pad, y, innerW, msgH); y += msgH + 8; }
+    if (rowsH > 0) {
+        self.scroll.frame = CGRectMake(0, y, w, rowsH);
+        self.scroll.contentSize = CGSizeMake(w, self.rows.count * 40.0);
+        for (NSUInteger i = 0; i < self.rows.count; i++) {
+            UIView *r = self.rows[i];
+            r.frame = CGRectMake(0, i * 40.0, w, 40.0);
+            if (i > 0) {
+                UIView *line = [r viewWithTag:9300 + (NSInteger)i];
+                if (!line) {
+                    line = XCHairline(XCLine());
+                    line.tag = 9300 + (NSInteger)i;
+                    [r addSubview:line];
+                }
+                line.frame = CGRectMake(14, 0, w - 14, 0.5);
+            }
+        }
+        y += rowsH + 10;
+    }
+    if (self.field) { self.field.frame = CGRectMake(pad, y, innerW, 40); y += fieldH + 10; }
+    if (self.progressMode) {
+        self.progLbl.frame = CGRectMake(pad, y, innerW, 18);
+        self.progBar.frame = CGRectMake(pad, y + 26, innerW, 4);
+    } else if (btnH > 0) {
+        UIButton *cancel = (UIButton *)[self.panel viewWithTag:9101];
+        UIButton *ok = (UIButton *)[self.panel viewWithTag:9102];
+        if (ok) {
+            CGFloat half = (innerW - 10) / 2.0;
+            cancel.frame = CGRectMake(pad, y, half, btnH);
+            ok.frame = CGRectMake(pad + half + 10, y, half, btnH);
+        } else if (cancel) {
+            cancel.frame = CGRectMake(pad, y, innerW, btnH);
+        }
+    }
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    self.panel.alpha = 0.0;
+    self.panel.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    [UIView animateWithDuration:0.16 animations:^{
+        self.panel.alpha = 1.0;
+        self.panel.transform = CGAffineTransformIdentity;
+    }];
+}
+
+- (void)onDimTap {
+    if (self.progressMode) return;
+    [self dismissSoft];
+}
+
+- (void)onCancel { [self dismissSoft]; }
+
+- (void)onOK {
+    if (self.field && self.onText) {
+        NSString *t = self.field.text ?: @"";
+        XCSheetDone cb = self.onText;
+        [self dismissSoft];
+        if (cb) cb(t);
+        return;
+    }
+    [self dismissSoft];
+}
+
+- (void)onRow:(UIButton *)b {
+    if (!self.items.count) return;
+    NSInteger i = b.tag;
+    if (i < 0 || (NSUInteger)i >= self.items.count) return;
+    XCSheetPick cb = self.onPick;
+    [self dismissSoft];
+    if (cb) cb(i);
+}
+
+- (void)dismissSoft {
+    if (self.closing) return;
+    self.closing = YES;
+    [self.view endEditing:YES];
+    [UIView animateWithDuration:0.13 animations:^{
+        self.panel.alpha = 0.0;
+        self.panel.transform = CGAffineTransformMakeScale(0.97, 0.97);
+        UIView *dim = [self.view viewWithTag:9001];
+        dim.alpha = 0.0;
+    } completion:^(BOOL f) {
+        [self dismissViewControllerAnimated:NO completion:nil];
+    }];
+}
+
+- (void)setProgress:(double)p text:(NSString *)t {
+    if (!self.progressMode) return;
+    if (t.length) self.progLbl.text = t;
+    self.progBar.progress = (float)MAX(0.0, MIN(1.0, p));
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [self onOK];
+    return YES;
+}
+
+@end
+
+static void XCPresentSheet(UIViewController *host, XCSheetController *s, NSInteger tries) {
+    if (!host || !s) return;
+    if (host.presentedViewController || host.isBeingDismissed) {
+        if (tries > 60) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ XCPresentSheet(host, s, tries + 1); });
+        return;
+    }
+    [host presentViewController:s animated:NO completion:nil];
+}
+
+static XCSheetController *XCShowSheet(UIViewController *host, NSString *t, NSString *m,
+                                      NSArray<NSString *> *items, NSString *ok,
+                                      NSString *ph, NSString *val,
+                                      XCSheetPick pick, XCSheetDone done) {
+    XCSheetController *s = [[XCSheetController alloc] init];
+    s.headTitle = t;
+    s.headMsg = m;
+    s.items = items;
+    s.okTitle = ok;
+    s.placeholder = ph;
+    s.textValue = val;
+    s.onPick = pick;
+    s.onText = done;
+    if (host) {
+        [s loadViewIfNeeded];
+        XCPresentSheet(host, s, 0);
+    }
+    return s;
+}
+
+// ---------------------------------------------------------------------------
+// SDK 多版本：目录里没有的，直接在 App 里下（zip → zlib 解），落到 sdks/
+// ---------------------------------------------------------------------------
+static NSArray *XCSDKCatalog(void) {
+    return @[
+        @{@"ver" : @"iPhoneOS17.5", @"mb" : @39,
+          @"url" : @"https://github.com/xybp888/iOS-SDKs/releases/download/iOS17.5-SDKs/iPhoneOS17.5.sdk.zip"},
+        @{@"ver" : @"iPhoneOS17.0", @"mb" : @40,
+          @"url" : @"https://github.com/xybp888/iOS-SDKs/releases/download/iOS17.0-SDKs/iPhoneOS17.0.sdk.zip"},
+        @{@"ver" : @"iPhoneOS16.4", @"mb" : @234,
+          @"url" : @"https://github.com/xybp888/iOS-SDKs/releases/download/iOS14.0-iOS16.4SDKs/iPhoneOS14.0-iOS16.4SDKs.zip"},
+    ];
+}
+
+static NSString *XCSDKsDir(void) {
+    NSString *r = XCRootDir.length ? XCRootDir : NSTemporaryDirectory();
+    return [r stringByAppendingPathComponent:@"sdks"];
+}
+
+static NSString *XCSDKExisting(NSString *ver) {
+    for (NSString *n in XCList(XCSDKsDir())) {
+        if ([n hasSuffix:@".sdk"] && [n rangeOfString:ver].location != NSNotFound) {
+            return [XCSDKsDir() stringByAppendingPathComponent:n];
+        }
+    }
+    return nil;
+}
+
+static NSUInteger XCU16(const uint8_t *p) { return (NSUInteger)p[0] | ((NSUInteger)p[1] << 8); }
+static uint32_t XCU32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+// 只认 stored / deflate（GitHub Release 的 zip 就是这两种），不引第三方库
+static BOOL XCUnzipTo(NSString *zipPath, NSString *dest, NSError **err) {
+    NSData *d = [NSData dataWithContentsOfFile:zipPath options:NSDataReadingMappedIfSafe error:err];
+    if (!d) return NO;
+    const uint8_t *b = d.bytes;
+    NSUInteger n = d.length;
+    if (n < 22) {
+        if (err) *err = [NSError errorWithDomain:@"xcunzip" code:1
+                                        userInfo:@{NSLocalizedDescriptionKey : @"zip 太小"}];
+        return NO;
+    }
+    NSInteger eocd = -1;
+    NSUInteger scan = MIN(n, (NSUInteger)66000);
+    for (NSUInteger i = 0; i + 22 <= scan; i++) {
+        NSUInteger off = n - 22 - i;
+        if (XCU32(b + off) == 0x06054b50) { eocd = (NSInteger)off; break; }
+    }
+    if (eocd < 0) {
+        if (err) *err = [NSError errorWithDomain:@"xcunzip" code:2
+                                        userInfo:@{NSLocalizedDescriptionKey : @"找不到 zip 目录尾"}];
+        return NO;
+    }
+    uint16_t cnt = (uint16_t)XCU16(b + eocd + 10);
+    uint32_t cdOff = XCU32(b + eocd + 16);
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:dest withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    uint32_t p = cdOff;
+    NSUInteger written = 0;
+    for (uint16_t k = 0; k < cnt; k++) {
+        if ((NSUInteger)p + 46 > n || XCU32(b + p) != 0x02014b50) break;
+        uint16_t method = (uint16_t)XCU16(b + p + 10);
+        uint32_t csize = XCU32(b + p + 20);
+        uint16_t nlen = (uint16_t)XCU16(b + p + 28);
+        uint16_t elen = (uint16_t)XCU16(b + p + 30);
+        uint16_t clen = (uint16_t)XCU16(b + p + 32);
+        uint32_t lho = XCU32(b + p + 42);
+        if ((NSUInteger)p + 46 + nlen > n) break;
+        NSString *name = [[NSString alloc] initWithBytes:(b + p + 46)
+                                                  length:nlen
+                                                encoding:NSUTF8StringEncoding];
+        p += 46 + nlen + elen + clen;
+        if (!name.length) continue;
+        if ([name rangeOfString:@".."].location != NSNotFound || [name hasPrefix:@"/"]) continue;
+        NSString *full = [dest stringByAppendingPathComponent:name];
+        if ([name hasSuffix:@"/"]) {
+            [fm createDirectoryAtPath:full withIntermediateDirectories:YES attributes:nil error:NULL];
+            continue;
+        }
+        if ((NSUInteger)lho + 30 > n) continue;
+        uint16_t lnlen = (uint16_t)XCU16(b + lho + 26);
+        uint16_t lelen = (uint16_t)XCU16(b + lho + 28);
+        NSUInteger dstart = (NSUInteger)lho + 30 + lnlen + lelen;
+        if (dstart + csize > n) continue;
+        [fm createDirectoryAtPath:[full stringByDeletingLastPathComponent]
+      withIntermediateDirectories:YES
+                       attributes:nil
+                            error:NULL];
+        if (method == 0) {
+            [[NSData dataWithBytes:(b + dstart) length:csize] writeToFile:full atomically:YES];
+            written++;
+        } else if (method == 8) {
+            z_stream zs;
+            memset(&zs, 0, sizeof(zs));
+            if (inflateInit2(&zs, -15) != Z_OK) continue;
+            zs.next_in = (Bytef *)(b + dstart);
+            zs.avail_in = csize;
+            NSMutableData *out = [NSMutableData dataWithCapacity:(NSUInteger)csize * 3 + 4096];
+            uint8_t buf[65536];
+            int rc = Z_OK;
+            while (rc == Z_OK) {
+                zs.next_out = buf;
+                zs.avail_out = (uInt)sizeof(buf);
+                rc = inflate(&zs, Z_NO_FLUSH);
+                if (rc != Z_OK && rc != Z_STREAM_END) break;
+                NSUInteger got = sizeof(buf) - zs.avail_out;
+                if (got) [out appendBytes:buf length:got];
+                if (rc == Z_STREAM_END) break;
+                if (zs.avail_in == 0 && got == 0) break;
+            }
+            inflateEnd(&zs);
+            if (rc != Z_STREAM_END && rc != Z_OK) continue;
+            [out writeToFile:full atomically:YES];
+            written++;
+        }
+    }
+    if (!written) {
+        if (err) *err = [NSError errorWithDomain:@"xcunzip" code:3
+                                        userInfo:@{NSLocalizedDescriptionKey : @"zip 里没解出文件"}];
+        return NO;
+    }
+    return YES;
+}
+
+@interface XCZipFetcher : NSObject <NSURLSessionDownloadDelegate>
+@property (nonatomic, copy) void (^onProgress)(double frac, long long got, long long total);
+@property (nonatomic, copy) void (^onDone)(NSString *zipPath, NSError *err);
+@property (nonatomic, strong) NSURLSession *session;
+@property (nonatomic, copy) NSString *donePath;
+@property (nonatomic, strong) NSError *doneErr;
+@end
+
+@implementation XCZipFetcher
+
+- (void)start:(NSURL *)url {
+    if (!url) {
+        if (self.onDone) self.onDone(nil, [NSError errorWithDomain:@"xcdl" code:2
+                                                          userInfo:@{NSLocalizedDescriptionKey : @"地址不合法"}]);
+        return;
+    }
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
+    cfg.timeoutIntervalForRequest = 30;
+    cfg.timeoutIntervalForResource = 60 * 30;
+    self.session = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
+    [[self.session downloadTaskWithURL:url] resume];
+}
+
+- (void)URLSession:(NSURLSession *)session
+      downloadTask:(NSURLSessionDownloadTask *)task
+      didWriteData:(int64_t)bytesWritten
+ totalBytesWritten:(int64_t)totalBytesWritten
+totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    if (!self.onProgress) return;
+    double f = totalBytesExpectedToWrite > 0
+             ? (double)totalBytesWritten / (double)totalBytesExpectedToWrite : 0.0;
+    self.onProgress(f, totalBytesWritten, totalBytesExpectedToWrite);
+}
+
+- (void)URLSession:(NSURLSession *)session
+      downloadTask:(NSURLSessionDownloadTask *)task
+didFinishDownloadingToURL:(NSURL *)location {
+    NSString *dst = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                     [NSString stringWithFormat:@"xcsdk_%@.zip", [[NSUUID UUID] UUIDString]]];
+    NSError *e = nil;
+    [[NSFileManager defaultManager] removeItemAtPath:dst error:NULL];
+    if ([[NSFileManager defaultManager] moveItemAtPath:location.path toPath:dst error:&e]) {
+        self.donePath = dst;
+    } else {
+        self.doneErr = e;
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+didCompleteWithError:(NSError *)error {
+    [session finishTasksAndInvalidate];
+    NSError *e = error ?: self.doneErr;
+    if (!e && !self.donePath) {
+        e = [NSError errorWithDomain:@"xcdl" code:1
+                            userInfo:@{NSLocalizedDescriptionKey : @"下载完但没有临时文件"}];
+    }
+    if (self.onDone) self.onDone(self.donePath, e);
+}
+
+@end
+
+static void XCStartSDKDownload(UIViewController *host, NSDictionary *e, void (^done)(NSString *path)) {
+    NSString *ver = e[@"ver"] ?: @"SDK";
+    NSString *url = e[@"url"] ?: @"";
+    XCSheetController *panel = [[XCSheetController alloc] init];
+    panel.headTitle = [NSString stringWithFormat:@"下载 %@", ver];
+    panel.headMsg = @"下完自动解压、放进 sdks/，然后切过去";
+    panel.progressMode = YES;
+    [panel loadViewIfNeeded];
+    XCPresentSheet(host, panel, 0);
+    [panel setProgress:0 text:@"连接中…"];
+
+    XCZipFetcher *f = [[XCZipFetcher alloc] init];
+    f.onProgress = ^(double frac, long long got, long long total) {
+        NSString *t = [NSString stringWithFormat:@"%.1f / %.1f MB   %d%%",
+                       got / 1048576.0, total / 1048576.0, (int)(frac * 100)];
+        dispatch_async(dispatch_get_main_queue(), ^{ [panel setProgress:frac text:t]; });
+    };
+    f.onDone = ^(NSString *zip, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!zip) {
+                [panel setProgress:0 text:[NSString stringWithFormat:@"✗ %@",
+                                           err.localizedDescription ?: @"下载失败"]];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{ [panel dismissSoft]; });
+                return;
+            }
+            [panel setProgress:1.0 text:@"解压中…"];
+        });
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSString *tmp = [XCSDKsDir() stringByAppendingPathComponent:
+                             [NSString stringWithFormat:@"_unzip_%@", ver]];
+            NSFileManager *fm = [NSFileManager defaultManager];
+            [fm removeItemAtPath:tmp error:NULL];
+            NSError *uz = nil;
+            BOOL ok = XCUnzipTo(zip, tmp, &uz);
+            [fm removeItemAtPath:zip error:NULL];
+            NSString *picked = nil;
+            if (ok) {
+                NSMutableArray *found = [NSMutableArray array];
+                NSMutableArray *walk = [NSMutableArray arrayWithObject:tmp];
+                NSUInteger guard = 0;
+                while (walk.count && guard < 400) {
+                    NSString *dir = walk.firstObject;
+                    [walk removeObjectAtIndex:0];
+                    guard++;
+                    for (NSString *n in XCList(dir)) {
+                        NSString *full = [dir stringByAppendingPathComponent:n];
+                        if (!XCIsDir(full)) continue;
+                        if ([n hasSuffix:@".sdk"]) [found addObject:full];
+                        else [walk addObject:full];
+                    }
+                }
+                [found sortUsingSelector:@selector(localizedStandardCompare:)];
+                if (found.count) {
+                    NSString *srcPath = found.lastObject;
+                    NSString *dst = [XCSDKsDir() stringByAppendingPathComponent:[srcPath lastPathComponent]];
+                    [fm removeItemAtPath:dst error:NULL];
+                    if ([fm moveItemAtPath:srcPath toPath:dst error:NULL]) picked = dst;
+                }
+            }
+            [fm removeItemAtPath:tmp error:NULL];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (picked) {
+                    [panel setProgress:1.0 text:[NSString stringWithFormat:@"✓ %@", [picked lastPathComponent]]];
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        [panel dismissSoft];
+                        if (done) done(picked);
+                    });
+                } else {
+                    [panel setProgress:0 text:[NSString stringWithFormat:@"✗ 解压失败：%@",
+                                               uz.localizedDescription ?: @"没找到 .sdk 目录"]];
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{ [panel dismissSoft]; });
+                }
+            });
+        });
+    };
+    [f start:[NSURL URLWithString:url]];
+}
+
+static void XCShowSDKDownloads(UIViewController *host, void (^onChanged)(NSString *path)) {
+    NSMutableArray *items = [NSMutableArray array];
+    NSArray *cat = XCSDKCatalog();
+    for (NSDictionary *e in cat) {
+        NSString *ver = e[@"ver"];
+        BOOL has = (XCSDKExisting(ver) != nil);
+        [items addObject:[NSString stringWithFormat:@"%@   ·   %@ MB   %@",
+                          ver, e[@"mb"], has ? @"已下载" : @"点一下开始下"]];
+    }
+    XCSheetPick pick = ^(NSInteger i) {
+        if (i < 0 || (NSUInteger)i >= cat.count) return;
+        XCStartSDKDownload(host, cat[(NSUInteger)i], onChanged);
+    };
+    XCShowSheet(host, @"下载 SDK", @"放在 XCPad/sdks/，下完直接切过去当当前 SDK",
+                items, nil, nil, nil, pick, nil);
+}
+
+static void XCShowSDKPicker(UIViewController *host, void (^onChanged)(NSString *path)) {
+    NSMutableArray *items = [NSMutableArray arrayWithObject:@"自动（设备内置优先）"];
+    NSMutableArray *vals = [NSMutableArray arrayWithObject:@""];
+
+    NSArray *builtin = @[@"/usr/share/SDKs/iPhoneOS.sdk",
+                         @"/var/jb/usr/share/SDKs/iPhoneOS.sdk"];
+    for (NSString *p in builtin) {
+        if (XCIsDir(p)) {
+            [items addObject:@"设备内置 iPhoneOS.sdk"];
+            [vals addObject:p];
+            break;
+        }
+    }
+    for (NSString *n in XCList(XCSDKsDir())) {
+        if ([n hasSuffix:@".sdk"]) {
+            [items addObject:[NSString stringWithFormat:@"%@  （已下载）", n]];
+            [vals addObject:[XCSDKsDir() stringByAppendingPathComponent:n]];
+        }
+    }
+    [items addObject:@"＋ 下载其他版本…"];
+    [vals addObject:@"__download__"];
+
+    XCSheetPick pick = ^(NSInteger i) {
+        if (i < 0 || (NSUInteger)i >= vals.count) return;
+        NSString *v = vals[(NSUInteger)i];
+        if ([v isEqualToString:@"__download__"]) {
+            XCShowSDKDownloads(host, onChanged);
+            return;
+        }
+        [[NSUserDefaults standardUserDefaults] setObject:(v ?: @"") forKey:@"XCPadSDK"];
+        XCWriteText(@"/var/jb/opt/xcpad/sdk.choice", v.length ? v : @"");
+        if (onChanged) onChanged(v);
+    };
+    XCShowSheet(host, @"换 SDK", @"选一个，下一次构建就用它", items, nil, nil, nil, pick, nil);
+}
+
+
 // 新建项目向导：照视频里 Xcode 的「Choose a template」→「Choose options」两页
 // ---------------------------------------------------------------------------
 // Xcode 文件头里的日期 / 标题栏里的时间
@@ -1755,13 +2430,8 @@ static BOOL XCNameOK(NSString *s) {
     NSString *name = [(self.nameField.text ?: @"") stringByTrimmingCharactersInSet:
                       [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!XCNameOK(name)) {
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"名字不合规"
-                                                                   message:@"只允许字母、数字、下划线，字母开头，1-32 位"
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-        [ac addAction:[UIAlertAction actionWithTitle:@"知道了"
-                                               style:UIAlertActionStyleDefault
-                                             handler:nil]];
-        [self presentViewController:ac animated:YES completion:nil];
+        XCShowSheet(self, @"名字不合规", @"只允许字母、数字、下划线，字母开头，1-32 位",
+                    nil, @"知道了", nil, nil, nil, nil);
         return;
     }
     NSString *org = [(self.orgField.text ?: @"") stringByTrimmingCharactersInSet:
@@ -2032,35 +2702,14 @@ static BOOL XCNameOK(NSString *s) {
 }
 
 - (void)onPickSdk {
-    NSMutableArray<NSString *> *opts = [NSMutableArray arrayWithObject:@"自动"];
-    NSArray *all = XCList(@"/var/jb/opt/xcpad/sdks");
-    for (NSString *n in all) {
-        if ([n hasSuffix:@".sdk"]) [opts addObject:n];
-    }
-    if (XCIsDir(@"/usr/share/SDKs/iPhoneOS.sdk")) [opts addObject:@"设备内置 iPhoneOS.sdk"];
-
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"换 SDK"
-                                                                message:@"选一个，下一次构建就用它"
-                                                         preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSString *o in opts) {
-        [ac addAction:[UIAlertAction actionWithTitle:o style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            if ([o isEqualToString:@"自动"]) {
-                XCWriteText(@"/var/jb/opt/xcpad/sdk.choice", @"");
-            } else if ([o hasPrefix:@"设备内置"]) {
-                XCWriteText(@"/var/jb/opt/xcpad/sdk.choice", @"/usr/share/SDKs/iPhoneOS.sdk");
-            } else {
-                XCWriteText(@"/var/jb/opt/xcpad/sdk.choice",
-                            [@"/var/jb/opt/xcpad/sdks" stringByAppendingPathComponent:o]);
-            }
-            self.tabSeg.selectedSegmentIndex = 1;
-            [self renderPage];
-            if (self.onSdk) self.onSdk();
-        }]];
-    }
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    ac.popoverPresentationController.sourceView = self.view;
-    ac.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, 80, 1, 1);
-    [self presentViewController:ac animated:YES completion:nil];
+    __weak typeof(self) ws = self;
+    XCShowSDKPicker(self, ^(NSString *picked) {
+        __strong typeof(ws) s = ws;
+        if (!s) return;
+        s.tabSeg.selectedSegmentIndex = 1;
+        [s renderPage];
+        if (s.onSdk) s.onSdk();
+    });
 }
 
 - (void)onClose {
@@ -2085,6 +2734,7 @@ static BOOL XCNameOK(NSString *s) {
 @property (nonatomic, assign) NSRange compRange;
 @property (nonatomic, assign) BOOL compVisible;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *btns;
+@property (nonatomic, assign) NSInteger listMotion;  // +1 进目录 / -1 上级，决定左栏滑入方向
 @property (nonatomic, strong) UITableView *list;
 @property (nonatomic, strong) UITextView *editor;
 @property (nonatomic, strong) XCGutterView *gutter;
@@ -2904,49 +3554,34 @@ static BOOL XCNameOK(NSString *s) {
         if (!XCIsDir(full)) [files addObject:full];
     }
     if (!files.count) { [self flash:@"这层没有别的文件"]; return; }
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:dir
-                                                               message:nil
-                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+    NSMutableArray *titles = [NSMutableArray array];
     for (NSString *f in files) {
         BOOL cur = [f isEqualToString:self.openFile ?: @""];
-        NSString *title = [NSString stringWithFormat:@"%@%@", cur ? @"✓ " : @"", [f lastPathComponent]];
-        [ac addAction:[UIAlertAction actionWithTitle:title
-                                               style:UIAlertActionStyleDefault
-                                             handler:^(UIAlertAction *a) { [self openFile:f]; }]];
+        [titles addObject:[NSString stringWithFormat:@"%@%@", cur ? @"✓ " : @"", [f lastPathComponent]]];
     }
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    if (ac.popoverPresentationController) {
-        ac.popoverPresentationController.sourceView = self.jumpBtn ?: self.view;
-        ac.popoverPresentationController.sourceRect = self.jumpBtn.bounds;
-    }
-    [self presentViewController:ac animated:YES completion:nil];
+    __weak typeof(self) ws = self;
+    XCShowSheet(self, dir, nil, titles, nil, nil, nil, ^(NSInteger i) {
+        __strong typeof(ws) s = ws;
+        if (!s) return;
+        if (i >= 0 && (NSUInteger)i < files.count) [s openFile:files[(NSUInteger)i]];
+    }, nil);
 }
 
 // ---- 顶栏「⋯」：Xcode 里分散在菜单里的那些命令 ----
 - (void)onMore {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:nil
-                                                               message:nil
-                                                        preferredStyle:UIAlertControllerStyleActionSheet];
     NSArray *items = @[@"保存（⌘S）", @"安装到设备", @"运行命令…", @"诊断", @"设置"];
-    for (NSUInteger i = 0; i < items.count; i++) {
-        [ac addAction:[UIAlertAction actionWithTitle:items[i]
-                                               style:UIAlertActionStyleDefault
-                                             handler:^(UIAlertAction *a) {
-            switch (i) {
-                case 0: [self onSave]; break;
-                case 1: [self onInstall]; break;
-                case 2: [self onCommand]; break;
-                case 3: [self onDiag]; break;
-                default: [self onSettings]; break;
-            }
-        }]];
-    }
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    if (ac.popoverPresentationController) {
-        ac.popoverPresentationController.sourceView = self.moreBtn ?: self.view;
-        ac.popoverPresentationController.sourceRect = self.moreBtn.bounds;
-    }
-    [self presentViewController:ac animated:YES completion:nil];
+    __weak typeof(self) ws = self;
+    XCShowSheet(self, nil, nil, items, nil, nil, nil, ^(NSInteger i) {
+        __strong typeof(ws) s = ws;
+        if (!s) return;
+        switch (i) {
+            case 0: [s onSave]; break;
+            case 1: [s onInstall]; break;
+            case 2: [s onCommand]; break;
+            case 3: [s onDiag]; break;
+            default: [s onSettings]; break;
+        }
+    }, nil);
 }
 
 - (void)buildEmptyState {
@@ -2980,6 +3615,25 @@ static BOOL XCNameOK(NSString *s) {
     [self.emptyView addSubview:self.emptyBtn];
 }
 
+
+- (void)pulseList {
+    CGFloat dx = (self.listMotion > 0) ? 18.0 : ((self.listMotion < 0) ? -18.0 : 0.0);
+    self.listMotion = 0;
+    if (dx == 0.0) {
+        self.list.transform = CGAffineTransformIdentity;
+        self.list.alpha = 1.0;
+        return;
+    }
+    self.list.transform = CGAffineTransformMakeTranslation(dx, 0);
+    self.list.alpha = 0.15;
+    [UIView animateWithDuration:0.19
+                          delay:0
+                        options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+        self.list.transform = CGAffineTransformIdentity;
+        self.list.alpha = 1.0;
+    } completion:nil];
+}
 
 - (void)reloadList {
     [self.rows removeAllObjects];
@@ -3186,7 +3840,9 @@ static BOOL XCNameOK(NSString *s) {
     if ([name isEqualToString:@".."]) {
         [self saveIfDirty];
         self.listDir = [self.listDir stringByDeletingLastPathComponent];
+        self.listMotion = -1;
         [self reloadList];
+        [self pulseList];
         [self saveUIState];
         return;
     }
@@ -3194,7 +3850,9 @@ static BOOL XCNameOK(NSString *s) {
     if ([name hasSuffix:@"/"]) {
         [self saveIfDirty];
         self.listDir = [full stringByStandardizingPath];
+        self.listMotion = 1;
         [self reloadList];
+        [self pulseList];
         [self saveUIState];
         return;
     }
@@ -3537,35 +4195,27 @@ static BOOL XCNameOK(NSString *s) {
 
 
 - (void)promptProjectNameFor:(NSString *)kind {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"项目名"
-                                                                 message:@"只允许字母、数字、下划线，字母开头"
-                                                          preferredStyle:UIAlertControllerStyleAlert];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        if ([kind isEqualToString:@"tweak"]) tf.placeholder = @"MyTweak";
-        else if ([kind isEqualToString:@"plugin"]) tf.placeholder = @"MyPlugin";
-        else tf.placeholder = @"MyApp";
-        tf.autocorrectionType = UITextAutocorrectionTypeNo;
-        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    }];
+    NSString *ph = @"MyApp";
+    if ([kind isEqualToString:@"tweak"]) ph = @"MyTweak";
+    else if ([kind isEqualToString:@"plugin"]) ph = @"MyPlugin";
     __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"创建"
-                                           style:UIAlertActionStyleDefault
-                                         handler:^(UIAlertAction *a) {
-        NSString *name = ac.textFields.firstObject.text;
-        if (![weakSelf validName:name]) {
-            [weakSelf alertTitle:@"项目名不合规"
-                         message:@"只允许字母、数字、下划线，字母开头，1-32 位"];
+    XCShowSheet(self, @"项目名", @"只允许字母、数字、下划线，字母开头", nil, @"创建",
+                ph, nil, nil, ^(NSString *text) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        NSString *name = [(text ?: @"") stringByTrimmingCharactersInSet:
+                          [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (![s validName:name]) {
+            [s alertTitle:@"项目名不合规" message:@"只允许字母、数字、下划线，字母开头，1-32 位"];
             return;
         }
         NSError *err = nil;
-        if ([weakSelf createProject:name kind:kind error:&err]) {
-            [weakSelf flash:[NSString stringWithFormat:@"已创建 %@", name]];
+        if ([s createProject:name kind:kind error:&err]) {
+            [s flash:[NSString stringWithFormat:@"已创建 %@", name]];
         } else {
-            [weakSelf alertTitle:@"创建失败" message:err.localizedDescription ?: @"未知原因"];
+            [s alertTitle:@"创建失败" message:err.localizedDescription ?: @"未知原因"];
         }
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
+    });
 }
 
 - (BOOL)validName:(NSString *)s {
@@ -3805,13 +4455,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
 }
 
 - (void)alertTitle:(NSString *)t message:(NSString *)m {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:t
-                                                                 message:m
-                                                          preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"知道了"
-                                           style:UIAlertActionStyleDefault
-                                         handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
+    XCShowSheet(self, t, m, nil, @"知道了", nil, nil, nil, nil);
 }
 
 #pragma mark - 构建
@@ -3881,9 +4525,11 @@ static NSString *const XCStateKey = @"XCPadUIState";
         @"export ARCH=%@\n"
         @"export XCP_ROUTE=%@\n"
         @"export XCPAD_TOOLS=%@\n"
+        @"export SDK=%@\n"
         @"export XCPAD=1\n",
         XCJBToolPath(XCJBP(XCTheosDir)), self.buildArch ?: @"arm64", self.routeChoice ?: @"auto",
-        XCJBToolPath(XCResolvedToolsDir()) ?: @"/var/jb/opt/xcpad/tools"];
+        XCJBToolPath(XCResolvedToolsDir()) ?: @"/var/jb/opt/xcpad/tools",
+        (XCPickedSDK() ?: @"")];
 }
 
 - (void)buildThenInstall:(BOOL)installAfter {
@@ -3979,6 +4625,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
     // 项目可能在 App 自己的沙盒容器里；守护进程是特权进程，绝对路径能直接读，
     // 只要落在白名单（共享目录 / App 容器）里就放行。
     NSString *dir = self.projectRoot;
+    gXCDaemonSdk = XCPickedSDK();
     [self logLine:[NSString stringWithFormat:@"$ POST /api/build {dir: %@, route: %@}",
                      dir, self.routeChoice ?: @"auto"]
             color:[UIColor systemGrayColor]];
@@ -4346,24 +4993,12 @@ static NSString *const XCStateKey = @"XCPadUIState";
 
 - (void)onCommand {
     if (self.building) { [self flash:@"还在跑，等它完"]; return; }
-    UIAlertController *ac = [UIAlertController
-        alertControllerWithTitle:@"跑一条命令"
-                         message:@"和 SSH 里敲的一样，输出进调试区"
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"clang --version";
-        tf.autocorrectionType = UITextAutocorrectionTypeNo;
-        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-        tf.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
-    }];
-    __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"跑"
-                                           style:UIAlertActionStyleDefault
-                                         handler:^(UIAlertAction *a) {
-        [weakSelf runCommand:ac.textFields.firstObject.text];
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
+    __weak typeof(self) ws = self;
+    XCShowSheet(self, @"跑一条命令", @"和 SSH 里敲的一样，输出进调试区", nil, @"跑",
+                @"clang --version", nil, nil, ^(NSString *text) {
+        __strong typeof(ws) s = ws;
+        if (s) [s runCommand:text];
+    });
 }
 
 - (void)runCommand:(NSString *)cmd {
@@ -4538,40 +5173,25 @@ static NSString *const XCStateKey = @"XCPadUIState";
 }
 
 - (void)onRoute {
-    UIAlertController *ac = [UIAlertController
-        alertControllerWithTitle:@"编译路线"
-                         message:@"A 原生（越狱工具链）/ B TheosLab（内嵌 Linux），两条都留着，你自己挑"
-                  preferredStyle:UIAlertControllerStyleActionSheet];
-    __weak typeof(self) weakSelf = self;
-
-    void (^add)(NSString *, NSString *) = ^(NSString *title, NSString *val) {
-        [ac addAction:[UIAlertAction actionWithTitle:title
-                                               style:UIAlertActionStyleDefault
-                                             handler:^(UIAlertAction *a) {
-            __strong typeof(weakSelf) s = weakSelf;
-            if (!s) return;
-            s.routeChoice = val;
-            XCEnsureDir(@"/var/jb/opt/xcpad");
-            XCWriteText(@"/var/jb/opt/xcpad/route.choice", [val stringByAppendingString:@"\n"]);
-            [s refreshRouteBtn];
-            if ([val isEqualToString:@"b"]) {
-                [s flash:@"已记下 B：App 内跑不了内嵌 Linux，请用 xcp-serve + Safari"];
-            } else {
-                [s flash:[NSString stringWithFormat:@"路线：%@", [s routeLabel]]];
-            }
-        }]];
-    };
-    add(@"A 原生（越狱工具链）", @"a");
-    add(@"B TheosLab（内嵌 Linux）", @"b");
-    add(@"自动（A 可用走 A）", @"auto");
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-
-    if (ac.popoverPresentationController) {
-        ac.popoverPresentationController.sourceView = self.routeBtn ?: self.view;
-        ac.popoverPresentationController.sourceRect = self.routeBtn ? self.routeBtn.bounds
-                                                                   : CGRectMake(self.view.bounds.size.width / 2, 40, 1, 1);
-    }
-    [self presentViewController:ac animated:YES completion:nil];
+    NSArray *titles = @[@"A 原生（越狱工具链）", @"B TheosLab（内嵌 Linux）", @"自动（A 可用走 A）"];
+    NSArray *vals = @[@"a", @"b", @"auto"];
+    __weak typeof(self) ws = self;
+    XCShowSheet(self, @"编译路线",
+                @"A 原生（越狱工具链）/ B TheosLab（内嵌 Linux），两条都留着，你自己挑",
+                titles, nil, nil, nil, ^(NSInteger i) {
+        __strong typeof(ws) s = ws;
+        if (!s || i < 0 || (NSUInteger)i >= vals.count) return;
+        NSString *val = vals[(NSUInteger)i];
+        s.routeChoice = val;
+        XCEnsureDir(@"/var/jb/opt/xcpad");
+        XCWriteText(@"/var/jb/opt/xcpad/route.choice", [val stringByAppendingString:@"\n"]);
+        [s refreshRouteBtn];
+        if ([val isEqualToString:@"b"]) {
+            [s flash:@"已记下 B：App 内跑不了内嵌 Linux，请用 xcp-serve + Safari"];
+        } else {
+            [s flash:[NSString stringWithFormat:@"路线：%@", [s routeLabel]]];
+        }
+    }, nil);
 }
 
 - (void)updateStatus {

@@ -42,6 +42,7 @@ jobs:
                 ide/main.m \
                 -framework UIKit -framework Foundation -framework QuartzCore \
                 -framework Security \
+                -lz \
                 -o build/XCPad.app/XCPad
           lipo -info build/XCPad.app/XCPad
           # -g 会让 clang 在 .app 里丢一个 dSYM，别打包进去
