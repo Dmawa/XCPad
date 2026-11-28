@@ -57,7 +57,7 @@ jobs:
                 -isysroot "$SDK" \
                 -fobjc-arc -fblocks -O2 -g \
                 -Wall -Wno-unused-parameter -Wno-deprecated-declarations \
-                ide/main.m routeb/XCIRouteB.m \
+                ide/main.m routeb/XCIRouteB.m routeb/XCIBuildRunner.m \
                 -I routeb -I tools/ishsmoke \
                 "$IR/libIshKernel.a" \
                 -framework UIKit -framework Foundation -framework QuartzCore \

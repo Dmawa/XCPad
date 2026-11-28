@@ -14,6 +14,9 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <zlib.h>
+// 路线 B：未越狱设备上在 App 进程内起 Alpine 编译。这两个文件由 build-ipa.yml 一起编进来。
+#import "XCIRouteB.h"
+#import "XCIBuildRunner.h"
 
 static NSString *gXCDaemonSdk = nil;    // 选中的 SDK（走 xcpd 编译时带过去）
 
@@ -4815,6 +4818,48 @@ static NSString *const XCStateKey = @"XCPadUIState";
         (XCPickedSDK() ?: @"")];
 }
 
+// 路线 B 的入口：把工程推给 guest 的内核，边跑边把日志接到控制台。
+// 不碰 sh / 守护进程 / jbroot —— 这几样在未越狱设备上一样都没有。
+- (void)buildViaRouteB:(BOOL)installAfter root:(NSString *)root command:(NSString *)cmd {
+    self.building = YES;
+    self.pendingInstall = installAfter;
+    [self setBuildStatus:@"构建中（路线 B · 设备内 Linux）…" color:[UIColor systemYellowColor]];
+    [self.problems removeAllObjects];
+    [self clearConsole];
+    [self setConsoleVisible:YES];
+    [self logLine:@"== 路线 B：App 进程内 iSH 内核（Alpine）==" color:[UIColor systemGrayColor]];
+
+    __weak typeof(self) weakSelf = self;
+    NSString *bundle = [[NSBundle mainBundle] bundlePath];
+    NSString *container = XCRootDir;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (!self2) { return; }
+        NSString *reason = nil;
+        XCIBuildRunner *runner = [XCIBuildRunner shared];
+        NSString *rootfs = [runner prepareRootfsWithBundleRoot:bundle containerRoot:container reason:&reason];
+        if (!rootfs) {
+            [self2 logLine:[NSString stringWithFormat:@"✗ rootfs 准备失败：%@", reason ?: @"原因不明"]
+                     color:[UIColor systemRedColor]];
+            [self2 finishBuild:-1];
+            return;
+        }
+        [self2 logLine:[NSString stringWithFormat:@"rootfs %@", rootfs] color:XCDim()];
+        if (![runner ensureBooted:rootfs reason:&reason]) {
+            [self2 logLine:[NSString stringWithFormat:@"✗ 内核 boot 失败：%@", reason ?: @"原因不明"]
+                     color:[UIColor systemRedColor]];
+            [self2 finishBuild:-1];
+            return;
+        }
+        [self2 logLine:@"✓ 内核 boot 完成，开始推送工程文件" color:XCDim()];
+        [runner buildProjectAt:root command:cmd log:^(NSString *line) {
+            [weakSelf handleOutputLine:line];
+        } done:^(int status) {
+            [weakSelf finishBuild:status];
+        }];
+    });
+}
+
 - (void)buildThenInstall:(BOOL)installAfter {
     if (self.building) { [self flash:@"正在构建…"]; return; }
     [self saveIfDirty];
@@ -4831,6 +4876,12 @@ static NSString *const XCStateKey = @"XCPadUIState";
     if (!cmd) { [self flash:@"项目里没有 xc_build.sh 或 Makefile"]; return; }
 
     // 这台机器上连 sh 都起不来（沙盒装法 / 没装 dash）：换路子，别拿 shell 硬撞
+    // 路线 B：不走 sh、不走守护进程，直接在 App 进程里的 iSH 内核里编（未越狱设备也能用）
+    if ([self.routeChoice isEqualToString:@"b"]) {
+        [self buildViaRouteB:installAfter root:root command:cmd];
+        return;
+    }
+
     if (!XCShellPath()) { [self buildWithoutShell:installAfter]; return; }
 
     self.building = YES;
