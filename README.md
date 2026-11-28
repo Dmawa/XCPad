@@ -152,48 +152,34 @@ uicache -p /var/jb/Applications/XCPad.app
   会一直 `No such file`，v0.15 起自己扫真实根，启动就把探测结果打在调试区第一屏。
   细节见 `docs/越狱实测-技术要点.md` 附录 B。
 
-### A4.5 一条命令装完编译引擎（推荐：沙盒版 App 也能编译）
+### A4.5 一条命令装编译引擎（沙盒版 App 也能编译）
 
-实测已经把结论定死了（诊断 v0.18-probe2）：沙盒 App 能 `dlopen` 包内 dylib，但 `posix_spawn` 包内二进制直接 `errno=1 (Operation not permitted)`。**所以“把 clang 全塞进 IPA”这条路彻底走不通**，编译必须落在沙盒外。
+实测已经定死（诊断 v0.18-probe2）：沙盒 App 能 `dlopen` 包内 dylib，但 `posix_spawn` 包内二进制 `errno=1 (Operation not permitted)`。**“把 clang 全塞进 IPA”这条路走不通**，编译必须落在沙盒外。
 
-`XCPad-engine-0.18.1.deb` 就是把“沙盒外”做成一个包（里面连 `tools/` 和 `templates/` 一起装到 `/var/jb/opt/xcpad`，真空机装完就能直接建项目、编译）：
-
-```sh
-dpkg -i /var/mobile/Documents/XCPad-engine-0.18.1.deb
-```
-
-它做四件事：
-
-1. `Depends: python3, clang, ld64, ldid, curl, unzip` —— Sileo/dpkg 会自己把工具链拉齐，不用手动 apt install；
-2. 把稳定入口 `/var/mobile/XCPad/xcpd-boot.sh` 写到**真实根**（不在 jbroot 里），每次启动自己重新解析 jbroot，所以 jbroot 名字变了也不会傻掉；
-3. 装 LaunchDaemon（`com.fujiang.xcpd`，`RunAtLoad` + `KeepAlive`），开机自起、崩了自拉；
-4. SDK 优先用设备自带的 `<jbroot>/usr/share/SDKs/iPhoneOS.sdk`；真没有才后台下一份（解到 `/var/mobile/XCPad/sdk/iPhoneOS.sdk`，日志 `sdk-fetch.log`）。
-
-装完回到 TrollStore 版 XCPad 点「构建」，它自己会走 `127.0.0.1:8231`。自检：
+`XCPad-engine-0.19.deb` 把这件事做成一个包（里面连 `tools/` 和 `templates/` 一起装，空机装完就能建项目编译）：
 
 ```sh
-launchctl print system/com.fujiang.xcpd | head -20   # 服务在不在
-tail -30 /var/mobile/XCPad/xcpd-boot.log              # 入口解析到哪个 jbroot
-tail -30 /var/mobile/XCPad/sdk-fetch.log              # SDK 下到了没
+dpkg -i /var/mobile/Documents/XCPad-engine-0.19.deb
 ```
 
-重新越狱后：plist 落在 jbroot 里会跟着没，再跑一次上面那条 `dpkg -i` 就行（入口脚本和 SDK 在真实根，不用重下）。
+**每一件东西都放在“重越狱也不丢”的位置**（这套布局经实机重启验证）：
 
-### A3.7 别被“SDK ✗ 设备没自带”骗了
+| 内容 | 落点 | 为什么能活 |
+|---|---|---|
+| `tools/` `templates/` | `/var/mobile/XCPad/`（data 分区） | 不在 jbroot，重越狱/重启都不动 |
+| `com.fujiang.xcpd.plist` | `/Library/LaunchDaemons/`（真实系统分区） | 不在 jbroot |
+| 解释器路径 | plist 写 `/var/jb/usr/bin/python3` | `/var/jb` 链接每次重越狱会被重建指向新 jbroot，永远有效 |
+| 项目 | `/var/mobile/XCPad/<名字>/` | 同 data 分区 |
 
-App 里「诊断」那行 `SDK ✗ 设备没自带` 是**沙盒视角**：它看的是 rootfs 的 `/usr/share/SDKs`。
+装完 `RunAtLoad` + `KeepAlive` 常驻，App 点「构建」走 `127.0.0.1:8231`。自检：
 
-真实情况是 SDK 就在 jbroot 里（实测）：
-
+```sh
+launchctl print system/com.fujiang.xcpd | grep -E 'state|pid'
+tail -30 /var/mobile/XCPad/xcpd.err
+/var/jb/usr/bin/python3 -c "import json,urllib.request;print(json.load(urllib.request.urlopen('http://127.0.0.1:8231/api/status'))['routes'])"
 ```
-<jbroot>/usr/share/SDKs/iPhoneOS.sdk     # 守护进程 / vroot 程序里就是 /usr/share/SDKs/iPhoneOS.sdk
-```
 
-所以当 `xcpd` 起来后，`/api/status` 里的 `sdk` 字段才是准的；App 自己那行永远是 ✗。两边对不上时以守护进程为准。
-
-模板 `xc_build.sh` 的 SDK 优先级也因此加了一层兜底：显式 `SDK` > `sdk.choice` > `/usr/share/SDKs`（vroot）> `$JBROOT/usr/share/SDKs`（物理路径）> Theos > `opt/xcpad/sdks`。
-
-另：`xc_build.sh` 现在会把 `clang -g` 产生的 `.dSYM` 从 `.app` 里挖出去（之前它被打进 `Payload/<name>.app/` 里，既胖又脏）。
+`route A ready = True` 就是成功。SDK 设备自带（`<jbroot>/usr/share/SDKs/iPhoneOS.sdk`），不需要下；只有真缺了才跑 `sh /var/mobile/XCPad/fetch-sdk.sh`。
 
 ### A3.6 沙盒为什么拦三层，以及 v0.18 在测什么
 

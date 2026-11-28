@@ -21,14 +21,14 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-VERSION = "0.18.1"
+VERSION = "0.19"
 PKG = "com.fujiang.xcpd"
 
 # 单个文件：(源, 包内路径, 权限)
+# 0.19：不再带 wrapper / 独立 plist —— 实测证明 /var/jb 链接每次重越狱会被重建，
+# 所以 plist 只需写 /var/jb/usr/bin/python3，把 plist 放真实 /Library 就永久有效。
 FILES = [
-    (os.path.join(HERE, "xcpd-boot.sh"), "./opt/xcpad/xcpd-boot.sh", 0o755),
     (os.path.join(HERE, "fetch-sdk.sh"), "./opt/xcpad/fetch-sdk.sh", 0o755),
-    (os.path.join(HERE, "com.fujiang.xcpd.plist"), "./opt/xcpad/com.fujiang.xcpd.plist", 0o644),
     (os.path.join(REPO, "tools", "xcpd.py"), "./opt/xcpad/tools/xcpd.py", 0o644),
     (os.path.join(REPO, "tools", "ipa.py"), "./opt/xcpad/tools/ipa.py", 0o644),
     (os.path.join(REPO, "tools", "xcp"), "./opt/xcpad/tools/xcp", 0o755),
@@ -107,7 +107,7 @@ def main():
         "Name: XCPad 编译引擎",
         "Version: %s" % VERSION,
         "Architecture: iphoneos-arm64",
-        "Description: 常驻编译守护进程 xcpd + 模板/打包器（沙盒版 App 靠它编译；开机自启、挂了自动重拉）",
+        "Description: 常驻编译守护进程 xcpd + 模板/打包器（沙盒版 App 靠它编译；tools 装 data 分区、plist 装真实 /Library，重启与重越狱都不丢）",
         "Maintainer: Fujiang",
         "Author: Fujiang",
         "Section: Development",

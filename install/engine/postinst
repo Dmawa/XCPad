@@ -1,104 +1,113 @@
 #!/bin/sh
 # ---------------------------------------------------------------------------
-# postinst —— 装完就把守护进程拉起来（在 dpkg 的世界 J 里以 root 跑）
+# postinst —— 按"重启后仍然活着"的实测布局部署 xcpd
 #
-# 三个要点：
-#   1. jbroot 名字会变 → 只把"稳定入口"放到真实根 /var/mobile/XCPad/，
-#      不把任何物理路径写死进 plist
-#   2. launchd 没有 vroot → 所有路径都按 /rootfs 前缀取真实文件
-#   3. 找不到 SDK 就后台下一份（编译硬依赖，缺了必然失败）
+# 布局（来自实机重启验证）：
+#   /var/mobile/XCPad/tools|templates     → data 分区，重越狱/重启都不丢
+#   /Library/LaunchDaemons/com.fujiang.xcpd.plist → 真实系统分区，不在 jbroot
+#   plist 里解释器写 /var/jb/usr/bin/python3 → /var/jb 链接每次重越狱会被重建，永远有效
+#
+# 所以这里刻意"不"往 jbroot 里放任何长期文件：jbroot 换了就是全丢。
 # ---------------------------------------------------------------------------
 set +e
 
 LABEL=com.fujiang.xcpd
+REAL=/var/mobile/XCPad
 RB=""
-[ -d /rootfs/var/mobile ] && RB=/rootfs
+[ -d /rootfs/Library ] && RB=/rootfs
 
-REAL="$RB/var/mobile/XCPad"
-mkdir -p "$REAL/tools" 2>/dev/null
+mkdir -p "$REAL" "$RB/Library/LaunchDaemons" 2>/dev/null
 LOG="$REAL/install.log"
 : >"$LOG" 2>/dev/null
+log() { echo "[$(date '+%F %T')] $*" >>"$LOG" 2>/dev/null; echo "$*"; }
 
-log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG" >/dev/null; echo "$*"; }
-
-# ---- 找 jbroot（世界 J：先问 jbroot，再扫 vroot 和 rootfs 两套）------------
-PHYS=""
-command -v jbroot >/dev/null 2>&1 && PHYS=$(jbroot /var/jb 2>/dev/null)
-if [ -z "$PHYS" ] || [ ! -d "$RB$PHYS/usr/bin" ]; then
-    PHYS=""
-    for d in "$RB"/var/containers/Bundle/Application/.jbroot-* \
-             "$RB"/private/var/containers/Bundle/Application/.jbroot-* \
-             /var/containers/Bundle/Application/.jbroot-* ; do
-        if [ -d "$d/basebin" ]; then PHYS=${d#"$RB"}; break; fi
-    done
-fi
-[ -z "$PHYS" ] && [ -d "$RB/var/jb/basebin" ] && PHYS=/var/jb
-if [ -z "$PHYS" ]; then
-    log "✗ 找不到越狱根：越狱没生效？先起 Dopamine 再装这个包"
+# ---- 1. 把 tools/templates 从 dpkg 落点搬到 data 分区 ----------------------
+SRC=/var/jb/opt/xcpad
+[ -d "$SRC/tools" ] || SRC="$RB/var/jb/opt/xcpad"
+if [ ! -d "$SRC/tools" ]; then
+    log "✗ 找不到 payload（$SRC/tools）：这个包没装全？"
     exit 0
 fi
-log "越狱根 $PHYS"
-
-# ---- 复制稳定入口（真实根，越狱根换了也不动）-------------------------------
-SRC="/var/jb/opt/xcpad"
-[ -d "$SRC" ] || SRC="$RB$PHYS/opt/xcpad"
-cp -f "$SRC/xcpd-boot.sh"   "$REAL/xcpd-boot.sh"        2>>"$LOG"
-cp -f "$SRC/tools/xcpd.py"  "$REAL/tools/xcpd.py"       2>>"$LOG"
-cp -f "$SRC/fetch-sdk.sh"   "$REAL/fetch-sdk.sh"        2>>"$LOG"
-chmod 0755 "$REAL/xcpd-boot.sh" "$REAL/fetch-sdk.sh" 2>>"$LOG"
-chmod 0644 "$REAL/tools/xcpd.py" 2>>"$LOG"
+rm -rf "$REAL/tools" "$REAL/templates"
+cp -R "$SRC/tools" "$REAL/tools" 2>>"$LOG"
+cp -R "$SRC/templates" "$REAL/templates" 2>>"$LOG"
+cp -f "$SRC/fetch-sdk.sh" "$REAL/fetch-sdk.sh" 2>>"$LOG"
+chmod -R 0755 "$REAL/tools" "$REAL/templates" 2>>"$LOG"
+chmod 0755 "$REAL/fetch-sdk.sh" 2>>"$LOG"
 chown -R 501:501 "$REAL" 2>/dev/null
-log "入口 $REAL/xcpd-boot.sh"
+log "tools=$REAL/tools templates=$REAL/templates"
 
-# ---- 放 plist（launchd 读的是物理路径，plist 里只写稳定入口）----------------
-PLIST="$RB$PHYS/Library/LaunchDaemons/$LABEL.plist"
-mkdir -p "$RB$PHYS/Library/LaunchDaemons" 2>/dev/null
-cp -f "$SRC/$LABEL.plist" "$PLIST" 2>>"$LOG"
+# ---- 2. plist 写到真实系统分区 --------------------------------------------
+PLIST="$RB/Library/LaunchDaemons/$LABEL.plist"
+cat >"$PLIST" <<PLIST_EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$LABEL</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/var/jb/usr/bin/python3</string>
+		<string>$REAL/tools/xcpd.py</string>
+		<string>--root</string>
+		<string>$REAL</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/var/jb/usr/bin:/var/jb/basebin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>HOME</key>
+		<string>/var/mobile</string>
+		<key>XCPAD_TOOLS</key>
+		<string>$REAL/tools</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>$REAL/xcpd.log</string>
+	<key>StandardErrorPath</key>
+	<string>$REAL/xcpd.err</string>
+</dict>
+</plist>
+PLIST_EOF
 chmod 0644 "$PLIST" 2>/dev/null
 chown 0:0 "$PLIST" 2>/dev/null
-log "plist $PLIST"
+log "plist=$PLIST"
 
-# ---- 启动 ----------------------------------------------------------------
-LC="$RB$PHYS/usr/bin/launchctl"
+# ---- 3. 重启服务（先 bootout，避免旧实例占 8231 造成假失败）----------------
+LC=/var/jb/usr/bin/launchctl
+[ -x "$LC" ] || LC="$RB/usr/bin/launchctl"
 [ -x "$LC" ] || LC=$(command -v launchctl)
-"$LC" bootout system/$LABEL 2>/dev/null
+"$LC" bootout system/$LABEL 2>>"$LOG"
 if "$LC" bootstrap system "$PLIST" 2>>"$LOG"; then
-    log "✓ launchctl bootstrap 成功"
+    log "✓ bootstrap 成功"
 else
     log "  bootstrap 失败，退回 load -w"
-    "$LC" load -w "$PLIST" 2>>"$LOG" && log "✓ launchctl load 成功" \
-        || log "✗ launchctl 两种写法都不通，看 $LOG"
+    "$LC" load -w "$PLIST" 2>>"$LOG" && log "✓ load 成功" || log "✗ 两种写法都不通，看 $LOG"
 fi
 
-# ---- 探一次 ---------------------------------------------------------------
-PY="$RB$PHYS/usr/bin/python3"
-[ -x "$PY" ] || PY="$RB$PHYS/usr/bin/python"
-sleep 2
+# ---- 4. 探一次 ------------------------------------------------------------
+sleep 3
+PY=/var/jb/usr/bin/python3
+[ -x "$PY" ] || PY="$RB/var/jb/usr/bin/python3"
 if [ -x "$PY" ]; then
     "$PY" - <<'PY_EOF' 2>&1 | tee -a "$LOG"
 import json, urllib.request
 try:
-    d = json.load(urllib.request.urlopen("http://127.0.0.1:8231/api/status", timeout=5))
-    print("✓ xcpd 在跑  clang=%s" % (d.get("clang") or "?"))
-    print("  SDK=%s" % (d.get("sdk") or "?"))
+    d = json.load(urllib.request.urlopen("http://127.0.0.1:8231/api/status", timeout=6))
+    r = d.get("routes") or {}
+    print("✓ xcpd 在跑  clang=%s  sdk=%s" % (d.get("clang"), d.get("sdk")))
+    print("  route A ready = %s" % ((r.get("a") or {}).get("ready")))
 except Exception as e:
     print("✗ 8231 连不上：%s" % e)
-    print("  看日志：/var/mobile/XCPad/xcpd-boot.log 与 xcpd.err")
+    print("  看 /var/mobile/XCPad/xcpd.err 与 install.log")
 PY_EOF
 fi
 
-# ---- SDK：没有任何一份就后台下一份（234MB，下一次就永久有了）----------------
-HAVE_SDK=""
-for c in "$RB$PHYS/usr/share/SDKs/iPhoneOS.sdk" "$REAL/sdk/iPhoneOS.sdk" \
-         "$RB$PHYS/opt/theos/sdks/"*.sdk ; do
-    [ -d "$c" ] && HAVE_SDK=$c && break
-done
-if [ -n "$HAVE_SDK" ]; then
-    log "SDK 已有：$HAVE_SDK"
-else
-    log "SDK 缺 → 后台下载（日志 $REAL/sdk-fetch.log）"
-    ( cd "$REAL" && nohup sh "$REAL/fetch-sdk.sh" >>"$REAL/sdk-fetch.log" 2>&1 & ) 2>/dev/null
-fi
-
-log "== 装完。回到 XCPad 点「构建」，会自动走 127.0.0.1:8231"
+log "== 完成。App 点「构建」会走 127.0.0.1:8231"
 exit 0
