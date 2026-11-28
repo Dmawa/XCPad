@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/utsname.h>
+#include <time.h>
 #include <unistd.h>
 
 #if defined(__has_include)
@@ -80,6 +81,12 @@ static void on_alarm(int sig) {
         write(2, buf, (size_t)n);
     }
     _exit(90);
+}
+
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
 }
 
 static void step(const char *s) {
@@ -149,6 +156,23 @@ int main(int argc, char **argv) {
     static const char *av_bb_sh_exit0[] = {"/bin/busybox", "sh", "-c", "exit 0", NULL};
     static const char *av_bb_sh_i[] = {"/bin/busybox", "sh", "-i", NULL};
     static const char *av_bb_uname[] = {"/bin/busybox", "uname", "-a", NULL};
+    /* 真正的门：guest 里能不能编出一个程序、跑起来、花多久 */
+    static const char *av_tcc_hello[] = {
+        "/bin/sh", "-c",
+        "mkdir -p /tmp/h && "
+        "printf '#include <stdio.h>\nint main(void){puts(\"HELLO-FROM-GUEST\");return 0;}\n' > /tmp/h/a.c && "
+        "echo '--- src ---'; cat /tmp/h/a.c; "
+        "echo '--- tcc ---'; (tcc -v 2>&1 | head -2) || echo 'no tcc'; "
+        "echo '--- build ---'; (tcc -o /tmp/h/a /tmp/h/a.c && echo BUILD-OK) || echo BUILD-FAIL; "
+        "echo '--- run ---'; /tmp/h/a || echo RUN-FAIL",
+        NULL
+    };
+    static const char *av_net_check[] = {
+        "/bin/sh", "-c",
+        "echo '--- resolv.conf ---'; (cat /etc/resolv.conf 2>&1 | head -4) || echo 'no resolv.conf'; "
+        "echo '--- apk update ---'; (apk update 2>&1 | head -8) || echo 'apk update FAIL'",
+        NULL
+    };
     static const char *av_guest_probe[] = {
         "/bin/sh", "-c",
         "echo '--- /usr/bin ---'; ls /usr/bin | head -8; "
@@ -177,6 +201,11 @@ int main(int argc, char **argv) {
         cmd_argv = av_bb_uname;
     } else if (!strcmp(mode, "guest-probe")) {
         cmd_argv = av_guest_probe;
+    } else if (!strcmp(mode, "tcc-hello")) {
+        cmd_argv = av_tcc_hello;
+    } else if (!strcmp(mode, "net-check")) {
+        cmd_argv = av_net_check;
+        timeout_ms = 40000;
     } else if (!strcmp(mode, "busybox-sh-i")) {
         cmd_argv = av_bb_sh_i;
         timeout_ms = 8000;   /* -i 会一直读 stdin，只关心它是「炸」还是「等」 */
@@ -195,6 +224,8 @@ int main(int argc, char **argv) {
     boot.reserved_flags = 0;
 
     ish_embed_instance_t *inst = NULL;
+    double tm_boot0 = now_ms();
+    double tm_run0 = 0;
     step("boot");
     int rc = ish_embed_boot(&boot, &inst);
     if (rc != ISH_OK) {
@@ -202,7 +233,9 @@ int main(int argc, char **argv) {
         printf("MFMT|mode=%s|tty=%d|rc=%d|exit=-1|sig=0|to=0|ok=0\n", mode, use_tty, rc);
         return 10;
     }
+    double tm_boot1 = now_ms();
     printf("BOOT-OK\n");
+    printf("TIME boot_ms=%.0f\n", tm_boot1 - tm_boot0);
 
     ish_embed_spawn_opts_t sp;
     memset(&sp, 0, sizeof(sp));
@@ -220,6 +253,7 @@ int main(int argc, char **argv) {
 
     if (is_stream) {
         ish_embed_session_t *sess = NULL;
+        tm_run0 = now_ms();
         step("spawn");
         rc = ish_embed_spawn(inst, &sp, &sess);
         if (rc != ISH_OK) {
@@ -258,6 +292,7 @@ int main(int argc, char **argv) {
         step("shutdown");
         ish_embed_shutdown(inst, 2000);
         int ok = (exited && code == 0 && sig == 0);
+        printf("TIME run_ms=%.0f\n", now_ms() - tm_run0);
         printf("stream: exited=%d exit=%d signal=%d\n", exited, code, sig);
         printf("MFMT|mode=%s|tty=%d|rc=0|exit=%d|sig=%d|to=%d|ok=%d\n",
                mode, use_tty, code, sig, exited ? 0 : 1, ok);
@@ -267,6 +302,7 @@ int main(int argc, char **argv) {
 
     ish_embed_oneshot_result_t res;
     memset(&res, 0, sizeof(res));
+    tm_run0 = now_ms();
     step("run_oneshot");
     rc = ish_embed_run_oneshot(inst, &sp, &res);
     if (rc != ISH_OK) {
@@ -278,6 +314,7 @@ int main(int argc, char **argv) {
     step("show");
     show("stdout", res.stdout_buf, res.stdout_len);
     show("stderr", res.stderr_buf, res.stderr_len);
+    printf("TIME run_ms=%.0f\n", now_ms() - tm_run0);
     printf("oneshot: exit=%d signal=%d timeout=%d\n", res.exit_code, res.signal, res.timed_out);
 
     int ok = (res.exit_code == 0 && res.signal == 0);
