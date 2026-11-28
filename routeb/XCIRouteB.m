@@ -157,7 +157,7 @@ static void XCIDrainLines(NSMutableData *acc, void (^emit)(NSString *line)) {
 - (BOOL)xci_isCancelRequested;
 - (void)xci_markFinished;
 #if XCI_HAVE_KERNEL
-- (instancetype)xci_initWithSession:(ish_embed_session_t *)session
+- (instancetype)initWithSession:(ish_embed_session_t *)session
                             command:(NSString *)command
                              router:(XCIRouteB *)router;
 - (ish_embed_session_t *)xci_sessionForRead;   // 只读拿指针，不清空
@@ -185,7 +185,7 @@ static void XCIDrainLines(NSMutableData *acc, void (^emit)(NSString *line)) {
 @property (nonatomic, readwrite) NSInteger lastKernelStatus;
 @property (nonatomic, readwrite, copy) NSString *lastKernelStatusText;
 
-- (instancetype)xci_init;
+- (instancetype)init;
 - (void)xci_noteKernelStatus:(int)rc;
 #if XCI_HAVE_KERNEL
 - (void)xci_kernelThreadMain;
@@ -207,12 +207,12 @@ static void XCIDrainLines(NSMutableData *acc, void (^emit)(NSString *line)) {
     static XCIRouteB *s = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        s = [[XCIRouteB alloc] xci_init];
+        s = [[XCIRouteB alloc] init];
     });
     return s;
 }
 
-- (instancetype)xci_init {
+- (instancetype)init {
     self = [super init];
     if (!self) {
         return nil;
@@ -713,7 +713,7 @@ static void XCIDrainLines(NSMutableData *acc, void (^emit)(NSString *line)) {
         return nil;
     }
 
-    XCICommandHandle *handle = [[XCICommandHandle alloc] xci_initWithSession:sess
+    XCICommandHandle *handle = [[XCICommandHandle alloc] initWithSession:sess
                                                                    command:command
                                                                     router:self];
     [_cond lock];
@@ -913,7 +913,7 @@ static void XCIDrainLines(NSMutableData *acc, void (^emit)(NSString *line)) {
 @implementation XCICommandHandle
 
 #if XCI_HAVE_KERNEL
-- (instancetype)xci_initWithSession:(ish_embed_session_t *)session
+- (instancetype)initWithSession:(ish_embed_session_t *)session
                             command:(NSString *)command
                              router:(XCIRouteB *)router {
     self = [super init];
