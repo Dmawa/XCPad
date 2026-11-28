@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.25-welcome3";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.26-routeb";                    // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -565,6 +565,20 @@ static void XCInitRoots(void) {
         }
     }
     XCRootDir = shared; gRootNote = @"readonly";
+}
+
+// 「路线选择」落盘位置：越狱走 /var/jb/opt/xcpad；未越狱的设备上 /var/jb 根本不存在，
+// 写不进去就等于永远选不成路线 B —— 所以退化到 XCRootDir/cfg。
+static NSString *XCRouteChoicePath(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *jb = @"/var/jb/opt/xcpad";
+    if ([fm fileExistsAtPath:XCJBP(jb)]) {
+        return [jb stringByAppendingPathComponent:@"route.choice"];
+    }
+    NSString *base = XCRootDir.length ? XCRootDir : NSTemporaryDirectory();
+    NSString *cfg = [base stringByAppendingPathComponent:@"cfg"];
+    [fm createDirectoryAtPath:cfg withIntermediateDirectories:YES attributes:nil error:NULL];
+    return [cfg stringByAppendingPathComponent:@"route.choice"];
 }
 
 static NSString *XCReadText(NSString *p) {
@@ -2714,7 +2728,7 @@ static BOOL XCNameOK(NSString *s) {
     if (self.routeSeg.selectedSegmentIndex == 0) r = @"a";
     if (self.routeSeg.selectedSegmentIndex == 1) r = @"b";
     self.route = r;
-    XCWriteText(@"/var/jb/opt/xcpad/route.choice", r);
+    XCWriteText(XCRouteChoicePath(), r);
     if (self.onRoute) self.onRoute(r);
 }
 
@@ -3131,7 +3145,7 @@ static void XCAddRecent(NSString *dir) {
     self.listDir   = XCRootDir;
     self.buildArch = @"arm64";
     // 路线：读界面/CLI 存下的选择，默认自动
-    NSString *rc = XCReadText(@"/var/jb/opt/xcpad/route.choice");
+    NSString *rc = XCReadText(XCRouteChoicePath());
     rc = [(rc ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     self.routeChoice = ([rc isEqualToString:@"a"] || [rc isEqualToString:@"b"]) ? rc : @"auto";
     NSString *sc = XCReadText(@"/var/jb/opt/xcpad/sdk.choice");
@@ -5497,7 +5511,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
 #pragma mark - 编译路线（两条都留，用户自己挑）
 
 - (NSString *)routeLabel {
-    if ([self.routeChoice isEqualToString:@"b"]) return @"B · TheosLab";
+    if ([self.routeChoice isEqualToString:@"b"]) return @"B · 内嵌 Linux";
     if ([self.routeChoice isEqualToString:@"a"]) return @"A · 原生";
     return @"自动";
 }
@@ -5523,14 +5537,13 @@ static NSString *const XCStateKey = @"XCPadUIState";
     NSArray *vals = @[@"a", @"b", @"auto"];
     __weak typeof(self) ws = self;
     XCShowSheet(self, @"编译路线",
-                @"A 原生（越狱工具链）/ B TheosLab（内嵌 Linux），两条都留着，你自己挑",
+                @"A 原生（越狱工具链）/ B 内嵌 Linux（App 进程内 iSH，未越狱设备也能用），两条都留着，你自己挑",
                 titles, nil, nil, nil, ^(NSInteger i) {
         __strong typeof(ws) s = ws;
         if (!s || i < 0 || (NSUInteger)i >= vals.count) return;
         NSString *val = vals[(NSUInteger)i];
         s.routeChoice = val;
-        XCEnsureDir(@"/var/jb/opt/xcpad");
-        XCWriteText(@"/var/jb/opt/xcpad/route.choice", [val stringByAppendingString:@"\n"]);
+        XCWriteText(XCRouteChoicePath(), [val stringByAppendingString:@"\n"]);
         [s refreshRouteBtn];
         if ([val isEqualToString:@"b"]) {
             [s flash:(bReady ? [NSString stringWithFormat:@"路线 B 就绪（%@）", bBackend]
