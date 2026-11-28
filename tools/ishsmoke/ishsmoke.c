@@ -587,10 +587,10 @@ int main(int argc, char **argv) {
             "apk add --no-cache make binutils zip xz 2>&1 | tail -4; "
             "apk cache clean 2>/dev/null; echo BATCH-2-DONE",
             "apk", 1500000);
-        ish_embed_shutdown(inst, 3000);
         printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
                mode, bad, bad ? 1 : 0, bad ? 0 : 1);
         printf(bad ? "SMOKE-FAIL\n" : "SMOKE-PASS\n");
+        ish_embed_shutdown(inst, 3000);
         return bad ? 12 : 0;
     }
 
@@ -610,10 +610,10 @@ int main(int argc, char **argv) {
         const char *hosts[2] = { sdk_path, ldid_path };
         const char *guests[2] = { "/tmp/sdk.tar.xz", "/tmp/ldid" };
         int bad = push_files(inst, hosts, guests, 2);
-        ish_embed_shutdown(inst, 3000);
         printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
                mode, bad, bad ? 1 : 0, bad ? 0 : 1);
         printf(bad ? "SMOKE-FAIL\n" : "SMOKE-PASS\n");
+        ish_embed_shutdown(inst, 3000);
         return bad ? 12 : 0;
     }
 
@@ -634,10 +634,10 @@ int main(int argc, char **argv) {
             "echo PROVISION-OK; "
             "/opt/xcpad/bin/clang --version | head -2",
             "finalize", 900000);
-        ish_embed_shutdown(inst, 3000);
         printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
                mode, bad, bad ? 1 : 0, bad ? 0 : 1);
         printf(bad ? "SMOKE-FAIL\n" : "SMOKE-PASS\n");
+        ish_embed_shutdown(inst, 3000);
         return bad ? 12 : 0;
     }
 
@@ -647,10 +647,10 @@ int main(int argc, char **argv) {
             "/opt/xcpad/bin/clang --version 2>&1 | head -2; "
             "ls -d /opt/sdk/*.sdk",
             "check", 180000);
-        ish_embed_shutdown(inst, 2000);
         printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
                mode, rc2, rc2 ? 1 : 0, rc2 ? 0 : 1);
         printf(rc2 ? "SMOKE-FAIL\n" : "SMOKE-PASS\n");
+        ish_embed_shutdown(inst, 2000);
         return rc2 ? 12 : 0;
     }
 
