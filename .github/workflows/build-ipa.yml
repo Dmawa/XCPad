@@ -66,9 +66,13 @@ jobs:
                 -o build/XCPad.app/XCPad
           lipo -info build/XCPad.app/XCPad
           # 内核真进去了吗（静态库按需链接，没人引用就会被丢掉）
-          nm build/XCPad.app/XCPad | grep -q 'ish_embed_boot' \
+          # 注意：这一步开了 pipefail，nm | grep -q 会因 SIGPIPE 让整条管道判失败（假阴性），
+          # 所以先落盘再 grep。
+          nm build/XCPad.app/XCPad > /tmp/xcpad-syms.txt
+          wc -l /tmp/xcpad-syms.txt
+          grep 'ish_embed_boot' /tmp/xcpad-syms.txt \
             || { echo "✗ iSH 内核没链进二进制——检查 routeb 是否真被编进来"; exit 1; }
-          nm build/XCPad.app/XCPad | grep -q 'ish_embed_session_write' \
+          grep 'ish_embed_session_write' /tmp/xcpad-syms.txt \
             || { echo "✗ session_write 不见了"; exit 1; }
           echo "✓ iSH 内核已静态链入"
           # -g 会让 clang 在 .app 里丢一个 dSYM，别打包进去
