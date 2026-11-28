@@ -3,6 +3,12 @@
 #import <sys/stat.h>
 #include <unistd.h>
 
+@interface XCIBuildRunner ()
+- (BOOL)extractTar:(NSString *)tarPath
+              into:(NSString *)destDir
+             error:(NSError *_Nullable *_Nullable)err;
+@end
+
 static const unsigned long long kMaxFileBytes = 4ull * 1024 * 1024;    // 单文件上限
 static const unsigned long long kMaxTotalBytes = 24ull * 1024 * 1024;  // 一次推送总量上限
 
@@ -31,9 +37,30 @@ static const unsigned long long kMaxTotalBytes = 24ull * 1024 * 1024;  // 一次
     if ([[NSFileManager defaultManager] fileExistsAtPath:meta]) {
         return dst;
     }
+
+    // 包里放的是 routeb/fs.tar（单个数据文件）。为什么不用目录：
+    // TrollStore 安装时会 ldid -s 整个 .app，目录里成千上万个带执行位的 ELF
+    // 会让它报 "Unknown header magic"，装不上。tar 是纯数据，ldid 不碰。
+    NSString *tarball = [bundleRoot stringByAppendingPathComponent:@"routeb/fs.tar"];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:tarball]) {
+        NSError *terr = nil;
+        NSString *tmpDir = [containerRoot stringByAppendingPathComponent:@"routeb"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:tmpDir
+                                withIntermediateDirectories:YES attributes:nil error:NULL];
+        if (![self extractTar:tarball into:tmpDir error:&terr]) {
+            if (reason) *reason = [NSString stringWithFormat:@"解 rootfs.tar 失败：%@", terr.localizedDescription];
+            return nil;
+        }
+        if ([[NSFileManager defaultManager] fileExistsAtPath:meta]) {
+            return dst;
+        }
+        if (reason) *reason = @"rootfs.tar 解开了但没有 meta.db";
+        return nil;
+    }
+
     NSString *src = [bundleRoot stringByAppendingPathComponent:@"routeb/fs"];
     if (![[NSFileManager defaultManager] fileExistsAtPath:src]) {
-        if (reason) *reason = @"安装包里没有 routeb/fs（构建时没把 rootfs 塞进包）";
+        if (reason) *reason = @"安装包里既没有 routeb/fs.tar 也没有 routeb/fs";
         return nil;
     }
     NSError *err = nil;
@@ -50,6 +77,130 @@ static const unsigned long long kMaxTotalBytes = 24ull * 1024 * 1024;  // 一次
     }
     if (reason) *reason = nil;
     return dst;
+}
+
+#pragma mark - tar 解包
+
+// 从 octal 字段里读数字（字段以 NUL 或空格结尾）
+static unsigned long long XCIOctal(const uint8_t *field, size_t len) {
+    unsigned long long v = 0;
+    for (size_t i = 0; i < len; i++) {
+        uint8_t c = field[i];
+        if (c == 0 || c == ' ') {
+            if (v == 0) {
+                continue;
+            }
+            break;
+        }
+        if (c < '0' || c > '7') {
+            break;
+        }
+        v = v * 8 + (unsigned long long)(c - '0');
+    }
+    return v;
+}
+
+- (BOOL)extractTar:(NSString *)tarPath into:(NSString *)destDir error:(NSError *_Nullable *_Nullable)err {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:tarPath];
+    if (!fh) {
+        if (err) *err = [NSError errorWithDomain:@"xcpad" code:1
+                                        userInfo:@{NSLocalizedDescriptionKey : @"打不开 tar"}];
+        return NO;
+    }
+    unsigned long long total = [[fm attributesOfItemAtPath:tarPath error:NULL] fileSize];
+    unsigned long long pos = 0;
+    uint8_t hdr[512];
+    NSUInteger written = 0;
+
+    while (pos + 512 <= total) {
+        NSData *h = [fh readDataOfLength:512];
+        if (h.length < 512) {
+            break;
+        }
+        [h getBytes:hdr length:512];
+        pos += 512;
+
+        BOOL allZero = YES;
+        for (int i = 0; i < 512; i++) {
+            if (hdr[i] != 0) {
+                allZero = NO;
+                break;
+            }
+        }
+        if (allZero) {
+            continue;   // 归档结尾的填充块
+        }
+
+        NSString *name = @"";
+        char namebuf[101] = {0};
+        memcpy(namebuf, hdr, 100);
+        name = [NSString stringWithUTF8String:namebuf] ?: @"";
+        char prefixbuf[156] = {0};
+        memcpy(prefixbuf, hdr + 345, 155);
+        NSString *prefix = [NSString stringWithUTF8String:prefixbuf] ?: @"";
+        if (prefix.length) {
+            name = [prefix stringByAppendingPathComponent:name];
+        }
+        unsigned long long size = XCIOctal(hdr + 124, 12);
+        char typeflag = (char)hdr[156];
+
+        NSString *target = [destDir stringByAppendingPathComponent:name];
+        if ([name hasPrefix:@"/"]) {
+            target = [destDir stringByAppendingPathComponent:[name substringFromIndex:1]];
+        }
+
+        if (typeflag == '5' || (name.length && [name hasSuffix:@"/"])) {
+            [fm createDirectoryAtPath:target withIntermediateDirectories:YES attributes:nil error:NULL];
+        } else if (typeflag == '0' || typeflag == 0 || typeflag == '\0') {
+            [fm createDirectoryAtPath:[target stringByDeletingLastPathComponent]
+                withIntermediateDirectories:YES attributes:nil error:NULL];
+            [fm createFileAtPath:target contents:[NSData data] attributes:nil];
+            NSFileHandle *out = [NSFileHandle fileHandleForWritingAtPath:target];
+            if (!out) {
+                if (err) *err = [NSError errorWithDomain:@"xcpad" code:2
+                                                userInfo:@{NSLocalizedDescriptionKey :
+                                                               [NSString stringWithFormat:@"写不了 %@", target]}];
+                [fh closeFile];
+                return NO;
+            }
+            unsigned long long left = size;
+            while (left > 0) {
+                NSUInteger want = (NSUInteger)(left > (256 * 1024) ? (256 * 1024) : left);
+                NSData *chunk = [fh readDataOfLength:want];
+                if (chunk.length == 0) {
+                    break;
+                }
+                [out writeData:chunk];
+                left -= chunk.length;
+                pos += chunk.length;
+            }
+            [out closeFile];
+            written++;
+            // 跳过数据区 512 对齐填充
+            unsigned long long pad = (512 - (size % 512)) % 512;
+            if (pad) {
+                [fh seekToFileOffset:pos + pad];
+                pos += pad;
+            }
+            continue;
+        } else {
+            // 软链 / 设备节点之类：rootfs 里没有，出现就跳过数据区
+        }
+
+        unsigned long long pad = (512 - (size % 512)) % 512;
+        if (size) {
+            [fh seekToFileOffset:pos + size];
+            pos += size;
+        }
+        if (pad) {
+            [fh seekToFileOffset:pos + pad];
+            pos += pad;
+        }
+    }
+    [fh closeFile];
+    NSLog(@"[routeb] tar 解包完成：%lu 个文件", (unsigned long)written);
+    return YES;
 }
 
 #pragma mark - boot

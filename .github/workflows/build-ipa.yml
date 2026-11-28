@@ -190,12 +190,16 @@ jobs:
              tools/xc-smoke.sh tools/xc-apptest.sh tools/xc-diag.sh "$APP/tools/"
           cp -R tools/web "$APP/tools/web"
           chmod -R 0755 "$APP/templates" "$APP/tools"
-          # 路线 B 的 fakefs 直接塞进包（16MB 量级），首启不用下载
+          # 路线 B 的 rootfs 打成"一个 tar 文件"塞进包，而不是目录树。
+          # 原因：TrollStore 安装时会 ldid -s 整个 .app，目录里几千个带执行位的 ELF
+          # 会让 ldid 报 "Unknown header magic" 直接装不上（v0.30 就是这么失败的）。
           rm -rf "$APP/routeb"
           mkdir -p "$APP/routeb"
-          cp -R /tmp/rootfs/fs "$APP/routeb/fs"
-          test -f "$APP/routeb/fs/meta.db" || { echo "✗ rootfs 里没有 meta.db"; exit 1; }
-          du -sh "$APP/routeb/fs"
+          tar -cf "$APP/routeb/fs.tar" -C /tmp/rootfs fs
+          chmod 644 "$APP/routeb/fs.tar"
+          test -f "$APP/routeb/fs.tar" || { echo "✗ fs.tar 没生成"; exit 1; }
+          tar -tf "$APP/routeb/fs.tar" | grep -qx 'fs/meta.db' || { echo "✗ tar 里没有 meta.db"; exit 1; }
+          du -sh "$APP/routeb/fs.tar"
           test -f "$APP/templates/app/xc_build.sh"       || { echo "✗ app 模板没进包"; exit 1; }
           test -f "$APP/templates/plugin/xc_build.sh"    || { echo "✗ plugin 模板没进包"; exit 1; }
           test -f "$APP/templates/tweak/Makefile"   || { echo "✗ tweak 模板没进包"; exit 1; }
@@ -267,8 +271,8 @@ jobs:
               || { echo "✗ $flavor 没有 ipa.py"; exit 1; }
             unzip -l "$IPA" | grep -q 'Payload/XCPad.app/xcload.dylib' \
               || { echo "✗ $flavor 没有 xcload.dylib（L3 探针没进包）"; exit 1; }
-            unzip -l "$IPA" | grep -q 'Payload/XCPad.app/routeb/fs/meta.db' \
-              || { echo "✗ $flavor 没有路线 B 的 rootfs"; exit 1; }
+            unzip -l "$IPA" | grep -q 'Payload/XCPad.app/routeb/fs.tar' \
+              || { echo "✗ $flavor 没有路线 B 的 rootfs（fs.tar）"; exit 1; }
             echo "SHA256 $flavor: $(shasum -a 256 "$IPA" | awk '{print $1}')"
             ls -lh "$IPA"
           done
