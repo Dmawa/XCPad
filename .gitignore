@@ -5,3 +5,4 @@ Payload/
 __pycache__/
 .DS_Store
 .xcpshow/
+.artifacts/

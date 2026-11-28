@@ -143,7 +143,7 @@ uicache -p /var/jb/Applications/XCPad.app
   2. **没 sh 但守护进程开着**（`xcp-serve start`，127.0.0.1:8231）→ App 只发 HTTP，编译在守护进程里做；这条专治 TrollStore 沙盒装法（报告 4.4：沙盒 App 一律 `exec` 被拒）；
   3. **两者都没有但机器上有 clang** → **免 shell 直编**：`clang` / `ldid` / `python3 ipa.py` 直接 `posix_spawn`（`XCRunner runExec:`），不经过任何 shell；App 和插件都能出。
   三条都不通才弹窗，弹窗第一行是 `App 视角：/var/jb 可读=? clang=? ldid=? python3=?`，一眼分清是沙盒拦着还是工具没装。
-- 状态栏右下角有版本号（`v0.16-daemonshare`），**装了新包先认这个**，对不上就是没装上。
+- 状态栏右下角有版本号（`v0.18-probe2`），**装了新包先认这个**，对不上就是没装上。
 - **TrollStore 装的 App 编不了，这是设计如此**：沙盒里看不到越狱根、也起不了进程。
   开一次守护进程就能编，项目留在 App 沙盒里也行（守护进程读得到）：
   `xcp-serve start`，或 `sh /var/jb/opt/xcpad/tools/xcp-serve start`。
@@ -151,6 +151,25 @@ uicache -p /var/jb/Applications/XCPad.app
   `/var/containers/Bundle/Application/.jbroot-*`）。App 里写死 `/var/jb/usr/bin/clang`
   会一直 `No such file`，v0.15 起自己扫真实根，启动就把探测结果打在调试区第一屏。
   细节见 `docs/越狱实测-技术要点.md` 附录 B。
+
+### A3.6 沙盒为什么拦三层，以及 v0.18 在测什么
+
+同一句「读不到工具链」其实是三层，权限各不相同（实测报告见 `docs/越狱实测-技术要点.md` 附录 C）：
+
+| 层 | 现象 | 根因 | 能不能绕 |
+|---|---|---|---|
+| L1 路径 | `stat` 返回 ENOENT | roothide 的 `/var/jb` 是虚拟路径，每个进程视图不同 | 能，自己扫 jbroot |
+| L2 读 | `open` 返回 EPERM | 沙盒白名单只放自己容器和系统目录 | 能，文件放 bundle 或容器 |
+| L3 可执行映射 | `dlopen` 报 `sandbox blocked mmap()` | 沙盒还有一条 `file-map-executable`，没签名/不在 bundle 的文件不放行 | 只能放进 bundle（TrollStore 装包会把 bundle 内文件一起重签） |
+
+L1/L2 好办，XCPad v0.15 起自己扫真实越狱根。真正决定「能不能把 clang 全内置进 IPA」的是另外两问，v0.17/v0.18 各测一问：
+
+- `xcprobe`（v0.17）：沙盒 App 能不能 `posix_spawn` 自己包里的 Mach-O → 决定**能不能跑编译器**。
+- `xcload.dylib`（v0.18）：沙盒 App 能不能 `dlopen` 自己包里的 dylib → 决定**编译器那堆依赖库能不能一起内置**（clang 不是单文件，它要 libLLVM/libclang-cpp）。
+
+两条都 ✓ 才谈得上「全内置 IPA」：clang/ld64/ldid + dylib 闭包（`install_name_tool -change` 改成 `@executable_path/`）+ iPhoneOS SDK 全塞进 `.app`，App 不碰 `/var/jb`、不要守护进程。任一条 ✗，编译就只能留在沙盒外（形态 A 的 deb，或形态 C 的 `xcpd`）。
+
+App 里点「诊断」会一次打全：`包内二进制 …` / `包内 dylib …` / `包已重签 …`（`_CodeSignature` 在不在，就是 TrollStore 有没有重签的铁证）。
 
 三条自检命令（哪条挂了一眼就知道挂在哪）：
 

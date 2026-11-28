@@ -69,13 +69,21 @@ jobs:
           nm -u "$BIN" | grep -q UIApplicationMain || { echo "✗ 没引用 UIApplicationMain"; exit 1; }
           echo "✓ arm64 / iOS $MINOS / UIKit / UIApplicationMain 全齐"
 
-      - name: 编一个包内探针（xcprobe：验证沙盒 App 能不能执行包里的二进制）
+      - name: 编包内探针（xcprobe=能不能 exec / xcload.dylib=能不能 dlopen）
         run: |
           set -euxo pipefail
+          # L2/L3 之外的最后一问：沙盒 App 能不能执行自己 bundle 里的 Mach-O
           clang -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 ide/xcprobe.c \
                 -o build/XCPad.app/xcprobe
-          file build/XCPad.app/xcprobe
+          # 沙盒对“可执行映射”另有 file-map-executable 权限，只有被重签过的包内文件才放行。
+          # 这个 dylib 专门去试那一条，跟 exec 是两回事。
+          clang -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -dynamiclib \
+                -install_name @executable_path/xcload.dylib \
+                ide/xcload.c -o build/XCPad.app/xcload.dylib
+          file build/XCPad.app/xcprobe build/XCPad.app/xcload.dylib
           otool -l build/XCPad.app/xcprobe | grep -A3 LC_BUILD_VERSION | head -6
+          otool -L build/XCPad.app/xcload.dylib | head -5
+          nm -g build/XCPad.app/xcload.dylib | grep xcload_probe
 
       - name: 把模板和工具塞进 App 包（这样 IPA 直接装也能新建 / 构建）
         run: |
@@ -109,6 +117,8 @@ jobs:
             mkdir -p "build/$flavor"
             ditto "$SRC" "build/$flavor/XCPad.app"
             chmod 755 "build/$flavor/XCPad.app/XCPad"
+            # nested dylib must be signed before the bundle itself
+            codesign -f -s - --timestamp=none "build/$flavor/XCPad.app/xcload.dylib"
           done
 
           # root：platform-application + no-sandbox + no-container，
@@ -155,6 +165,8 @@ jobs:
               || { echo "✗ $flavor 没有 app 模板"; exit 1; }
             unzip -l "$IPA" | grep -q 'Payload/XCPad.app/tools/ipa.py' \
               || { echo "✗ $flavor 没有 ipa.py"; exit 1; }
+            unzip -l "$IPA" | grep -q 'Payload/XCPad.app/xcload.dylib' \
+              || { echo "✗ $flavor 没有 xcload.dylib（L3 探针没进包）"; exit 1; }
             echo "SHA256 $flavor: $(shasum -a 256 "$IPA" | awk '{print $1}')"
             ls -lh "$IPA"
           done

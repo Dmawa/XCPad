@@ -22,6 +22,7 @@
 #import <errno.h>
 #import <stdlib.h>
 #import <string.h>
+#import <dlfcn.h>
 
 extern char **environ;
 
@@ -32,7 +33,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.17-probe";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.18-probe2";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -210,6 +211,22 @@ static NSString *XCSpawnTest(NSString *bin, NSArray<NSString *> *args) {
     waitpid(pid, &st, 0);
     if (WIFEXITED(st) && WEXITSTATUS(st) == 0) return @"✓ 能起进程";
     return [NSString stringWithFormat:@"✗ 起了但退出码 %d", WIFEXITED(st) ? WEXITSTATUS(st) : -1];
+}
+
+// 包内 dylib 能不能被加载：这是沙盒的 L3 层（file-map-executable），
+// 跟 L2 的"读文件"是两条独立权限，报告里点名只有 bundle 内被重签的文件才放行。
+static NSString *XCDlopenTest(NSString *lib) {
+    if (!lib.length) return @"✗ 没东西可试";
+    void *h = dlopen(lib.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        const char *e = dlerror();
+        return [NSString stringWithFormat:@"✗ dlopen 失败：%s", e ? e : "?"];
+    }
+    int (*fn)(void) = (int (*)(void))dlsym(h, "xcload_probe");
+    int v = fn ? fn() : -1;
+    dlclose(h);
+    if (!fn) return @"✓ dlopen 成功（但没有 xcload_probe 符号）";
+    return [NSString stringWithFormat:@"✓ dlopen + 调用成功（probe=%d）", v];
 }
 
 // App 包里自带的资源优先（IPA 直接装也能跑），其次才是 install.sh 装到 /var/jb 的那份
@@ -1107,6 +1124,16 @@ static NSString *XCEnvReport(void) {
     } else {
         [m appendString:@"\n包内二进制 ⚠ 没有 xcprobe（这个包不是 v0.17）"];
     }
+    // L3 层：包内 dylib 能不能 mmap/加载（TrollStore 重签后应该可以）
+    NSString *dl = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"xcload.dylib"];
+    if (XCExists(dl)) {
+        [m appendFormat:@"\n包内 dylib %@", XCDlopenTest(dl)];
+    } else {
+        [m appendString:@"\n包内 dylib ⚠ 没有 xcload.dylib（这个包不是 v0.18）"];
+    }
+    // TrollStore 装包时会把 bundle 内所有文件重签，证据就是 _CodeSignature
+    NSString *sig = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"_CodeSignature"];
+    [m appendFormat:@"\n包已重签 %@", (XCIsDir(sig) ? @"是（_CodeSignature 在）" : @"否（没有 _CodeSignature）")];
     return m;
 }
 
