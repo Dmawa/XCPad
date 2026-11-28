@@ -15,10 +15,12 @@
  * 结果行统一成：MFMT|mode=..|tty=..|rc=..|exit=..|sig=..|to=..|ok=..
  */
 
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 #if defined(__has_include)
@@ -33,7 +35,24 @@
 
 #include "ishembed.h"
 
+/* iSH 内核里的全局开关：guest 看到的 hostname 由它决定。
+ * 不给就会调 kernel/uname.c 的 do_uname → strcpy 把 host 的 nodename
+ * 往 char hostname[65] 里拷，host 名字一长直接 fortify 溢出 → SIGTRAP。
+ * 这就是「echo/true/ls 都行，sh 一跑就炸」的真凶。 */
+extern const char *uname_hostname_override;
+
 static const char *g_step = "start";
+
+static void dump_host_uname(void) {
+    struct utsname hu;
+    memset(&hu, 0, sizeof hu);
+    if (uname(&hu) != 0) {
+        fprintf(stderr, "HOSTUNAME uname() failed errno=%d\n", errno);
+        return;
+    }
+    fprintf(stderr, "HOSTUNAME nodename_len=%zu nodename=[%.80s]\n",
+            strlen(hu.nodename), hu.nodename);
+}
 
 static void on_crash(int sig) {
     char buf[192];
@@ -98,6 +117,11 @@ int main(int argc, char **argv) {
 
     printf("ishsmoke v2: rootfs=%s mode=%s tty=%d bt=%d\n", root, mode, use_tty, HAVE_BT);
 
+    /* 先把 host 的 nodename 打出来（确认它到底多长），再把 guest 名字钉成短串 */
+    dump_host_uname();
+    uname_hostname_override = "xcpad";
+    printf("HOSTNAME-OVERRIDE xcpad\n");
+
     static const char *av_echo[] = {"/bin/echo", "hi", NULL};
     static const char *av_sh[] = {
         "/bin/sh", "-c",
@@ -110,6 +134,7 @@ int main(int argc, char **argv) {
     static const char *av_bb_ash_colon[] = {"/bin/busybox", "ash", "-c", ":", NULL};
     static const char *av_bb_sh_exit0[] = {"/bin/busybox", "sh", "-c", "exit 0", NULL};
     static const char *av_bb_sh_i[] = {"/bin/busybox", "sh", "-i", NULL};
+    static const char *av_bb_uname[] = {"/bin/busybox", "uname", "-a", NULL};
 
     const char *const *cmd_argv = av_sh;
     uint32_t timeout_ms = 30000;
@@ -125,6 +150,8 @@ int main(int argc, char **argv) {
         cmd_argv = av_bb_ash_colon;
     } else if (!strcmp(mode, "busybox-sh-exit0")) {
         cmd_argv = av_bb_sh_exit0;
+    } else if (!strcmp(mode, "busybox-uname")) {
+        cmd_argv = av_bb_uname;
     } else if (!strcmp(mode, "busybox-sh-i")) {
         cmd_argv = av_bb_sh_i;
         timeout_ms = 8000;   /* -i 会一直读 stdin，只关心它是「炸」还是「等」 */

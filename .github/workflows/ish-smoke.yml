@@ -64,7 +64,7 @@ jobs:
           echo "device=$DEV"
           xcrun simctl boot "$DEV" 2>/dev/null || true
           xcrun simctl bootstatus "$DEV" -b
-          MODES="oneshot-echo busybox-true busybox-ls busybox-sh busybox-sh@tty busybox-ash-colon busybox-ash-colon@tty busybox-sh-exit0 busybox-sh-i oneshot-sh oneshot-sh@tty stream-sh stream-sh@tty"
+          MODES="oneshot-echo busybox-true busybox-ls busybox-uname busybox-sh busybox-sh@tty busybox-ash-colon busybox-ash-colon@tty busybox-sh-exit0 busybox-sh-i oneshot-sh oneshot-sh@tty stream-sh stream-sh@tty"
           set +e
           : > /tmp/smoke.log
           for mode in $MODES; do
