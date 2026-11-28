@@ -56,6 +56,12 @@ jobs:
           curl -sSL --max-time 300 -o /tmp/ldid_linux_aarch64 \
             https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_aarch64
           ls -l /tmp/iPhoneOS16.5.sdk.tar.xz /tmp/ldid_linux_aarch64
+          # Theos 本体：参考包是把整套 Theos 塞进 guest 的，我们照做（项目多半是 Theos 骨架）
+          git clone --depth 1 https://github.com/theos/theos.git /tmp/theos
+          rm -rf /tmp/theos/.git
+          tar -cf /tmp/theos.tar -C /tmp theos
+          ls -l /tmp/theos.tar
+          du -sh /tmp/theos
 
       - name: 编预置探针（模拟器切片）
         run: |
@@ -98,6 +104,9 @@ jobs:
             perl -e 'alarm shift; exec @ARGV' 900 \
               xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision-finalize \
               2>&1 | tee -a /tmp/provision.log || true
+            perl -e 'alarm shift; exec @ARGV' 1200 \
+              xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision-theos \
+              /tmp/theos.tar 2>&1 | tee -a /tmp/provision.log || true
             if grep -q 'PROVISION-OK' /tmp/provision.log; then ok=1; break; fi
             echo "---- attempt $attempt 失败，重试 ----" | tee -a /tmp/provision.log
           done

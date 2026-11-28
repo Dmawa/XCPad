@@ -306,6 +306,90 @@ static int push_files(ish_embed_instance_t *inst, const char **host_paths,
     return 0;
 }
 
+/* 推一个 tar 进 guest 并在**同一次会话**里解包装配（省 spawn 次数）。
+ * script 里必须已经带好 head -c <N> > /tmp/x.tar 这一行，我们把文件字节喂进去。 */
+static int push_and_run(ish_embed_instance_t *inst, const char *host_path,
+                        const char *script, const char *label) {
+    FILE *fp = fopen(host_path, "rb");
+    if (!fp) {
+        printf("[%s] OPEN-FAIL %s\n", label, host_path);
+        return -1;
+    }
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (sz <= 0) {
+        fclose(fp);
+        printf("[%s] EMPTY\n", label);
+        return -1;
+    }
+
+    ish_embed_spawn_opts_t sp;
+    memset(&sp, 0, sizeof sp);
+    static const char *av[3];
+    av[0] = "/bin/sh";
+    av[1] = "-c";
+    av[2] = script;
+    sp.argv = av;
+    sp.cwd = "/";
+    sp.allocate_tty = 0;
+    sp.merge_stderr_into_stdout = 1;
+    sp.timeout_ms = 1800000;
+
+    ish_embed_session_t *sess = NULL;
+    int rc = ish_embed_spawn(inst, &sp, &sess);
+    if (rc != ISH_OK) {
+        fclose(fp);
+        printf("[%s] SPAWN-FAIL rc=%d\n", label, rc);
+        return rc;
+    }
+
+    static uint8_t chunk[65536];
+    size_t sent = 0;
+    for (;;) {
+        size_t got = fread(chunk, 1, sizeof chunk, fp);
+        if (got == 0) {
+            break;
+        }
+        if (ish_embed_session_write(sess, chunk, got) != ISH_OK) {
+            printf("[%s] WRITE-FAIL after %zu\n", label, sent);
+            break;
+        }
+        sent += got;
+    }
+    fclose(fp);
+    printf("[%s] PUSH-SENT %zu bytes\n", label, sent);
+    ish_embed_session_close_stdin(sess);
+
+    int status = -1;
+    for (int i = 0; i < 600; i++) {
+        uint8_t *buf = NULL;
+        size_t len = 0;
+        int kind = 0;
+        uint64_t seq = 0;
+        int32_t ec = 0, sg = 0;
+        rc = ish_embed_session_read(sess, 3000, &buf, &len, &kind, &seq, &ec, &sg);
+        if (rc != ISH_OK) {
+            printf("[%s] READ-FAIL rc=%d\n", label, rc);
+            break;
+        }
+        if (kind == 3) {
+            printf("[%s] exit=%d signal=%d\n", label, ec, sg);
+            status = ec;
+            break;
+        }
+        if (buf && len) {
+            fwrite(buf, 1, len, stdout);
+            fflush(stdout);
+        }
+        if (buf) {
+            ish_embed_free(buf);
+        }
+    }
+    ish_embed_session_close(sess);
+    return status;
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -537,7 +621,8 @@ int main(int argc, char **argv) {
         wd_sec = 600;
         timeout_ms = 540000;
     } else if (!strcmp(mode, "provision-apk") || !strcmp(mode, "provision-push") ||
-               !strcmp(mode, "provision-finalize") || !strcmp(mode, "check-provision")) {
+               !strcmp(mode, "provision-finalize") || !strcmp(mode, "provision-theos") ||
+               !strcmp(mode, "check-provision")) {
         wd_sec = 1800;      /* 装 400MB 工具链很慢，看门狗放宽 */
         timeout_ms = 1500000;
     } else if (!strcmp(mode, "net-check")) {
@@ -584,7 +669,7 @@ int main(int argc, char **argv) {
         int bad = run_script(inst,
             "apk add --no-cache clang17 clang17-libs clang17-headers lld lld-libs llvm17-libs "
             "2>&1 | tail -4; apk cache clean 2>/dev/null; echo BATCH-1-DONE; "
-            "apk add --no-cache make binutils zip xz 2>&1 | tail -4; "
+            "apk add --no-cache make binutils zip xz perl 2>&1 | tail -4; "
             "apk cache clean 2>/dev/null; echo BATCH-2-DONE",
             "apk", 1500000);
         printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
@@ -641,11 +726,67 @@ int main(int argc, char **argv) {
         return bad ? 12 : 0;
     }
 
+    /* 打包用第四步：把 Theos 推进 /opt/theos，并装配 SDK 软链 / toolchain 包装脚本
+       （一次会话内完成：head -c 收 tar → 解包 → 装配，不额外 spawn） */
+    if (!strcmp(mode, "provision-theos")) {
+        const char *theos_tar = (argc > 3) ? argv[3] : NULL;
+        if (!theos_tar) {
+            printf("MFMT|mode=%s|tty=0|rc=-1|exit=-1|sig=0|to=1|ok=0\n", mode);
+            ish_embed_shutdown(inst, 1000);
+            return 13;
+        }
+        FILE *fp = fopen(theos_tar, "rb");
+        if (!fp) {
+            printf("NO-TAR %s\n", theos_tar);
+            printf("MFMT|mode=%s|tty=0|rc=-1|exit=-1|sig=0|to=0|ok=0\n", mode);
+            ish_embed_shutdown(inst, 1000);
+            return 13;
+        }
+        fseek(fp, 0, SEEK_END);
+        long tar_sz = ftell(fp);
+        fclose(fp);
+        if (tar_sz <= 0) {
+            printf("EMPTY-TAR\n");
+            printf("MFMT|mode=%s|tty=0|rc=-1|exit=-1|sig=0|to=0|ok=0\n", mode);
+            ish_embed_shutdown(inst, 1000);
+            return 13;
+        }
+
+        char script[2048];
+        snprintf(script, sizeof script,
+            "set -e; mkdir -p /opt /tmp /var/mobile; "
+            "head -c %ld > /tmp/theos.tar; "
+            "echo '[theos] 解包…'; "
+            "tar -xf /tmp/theos.tar -C /opt; "
+            "test -d /opt/theos || { echo NO-THEOS-DIR; exit 1; }; "
+            "mkdir -p /opt/theos/sdks /opt/theos/toolchain/linux/iphone/bin; "
+            "[ -d /opt/sdk/iPhoneOS16.5.sdk ] && ln -sfn /opt/sdk/iPhoneOS16.5.sdk "
+            "/opt/theos/sdks/iPhoneOS16.5.sdk; "
+            "ln -sfn /opt/theos /var/mobile/theos; "
+            "printf '#!/bin/sh\\nexec /usr/lib/llvm17/bin/clang -fuse-ld=lld "
+            "--ld-path=/usr/bin/ld64.lld \"$@\"\\n' > /opt/theos/toolchain/linux/iphone/bin/clang; "
+            "cp -f /opt/theos/toolchain/linux/iphone/bin/clang "
+            "/opt/theos/toolchain/linux/iphone/bin/clang++; "
+            "chmod 755 /opt/theos/toolchain/linux/iphone/bin/clang*; "
+            "rm -f /tmp/theos.tar; "
+            "echo THEOS-OK; "
+            "ls -d /opt/theos/makefiles /opt/theos/sdks/*.sdk 2>&1 | head -4",
+            (long)tar_sz);
+
+        int st = push_and_run(inst, theos_tar, script, "theos");
+        printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
+               mode, st, st, st == 0 ? 1 : 0);
+        printf(st == 0 ? "SMOKE-PASS\n" : "SMOKE-FAIL\n");
+        ish_embed_shutdown(inst, 3000);
+        return st == 0 ? 0 : 12;
+    }
+
     if (!strcmp(mode, "check-provision")) {
         int rc2 = run_script(inst,
             "ls -l /opt/.xcpad-ready /opt/xcpad/bin/clang /usr/local/bin/ldid; "
             "/opt/xcpad/bin/clang --version 2>&1 | head -2; "
-            "ls -d /opt/sdk/*.sdk",
+            "ls -d /opt/sdk/*.sdk /opt/theos/makefiles "
+            "/opt/theos/toolchain/linux/iphone/bin/clang 2>&1",
             "check", 180000);
         printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n",
                mode, rc2, rc2 ? 1 : 0, rc2 ? 0 : 1);

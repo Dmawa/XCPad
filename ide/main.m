@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.33-routeb-diag";               // 认包用，别删
+static NSString *const XCVer      = @"v0.34-routeb-theos";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -4878,7 +4878,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
         // 并把 SDK 路径交给项目脚本——项目模板一行都不用改。
         NSString *envPrefix =
             @"PATH=/opt/xcpad/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "
-             "SDK=/opt/sdk/iPhoneOS16.5.sdk ";
+             "SDK=/opt/sdk/iPhoneOS16.5.sdk THEOS=/opt/theos ";
         NSString *cmd2 = [envPrefix stringByAppendingString:cmd];
         [self2 logLine:@"✓ 工具链已预置（clang17 + ld64.lld + SDK + ldid），开始推工程文件" color:XCDim()];
         [runner buildProjectAt:root command:cmd2 log:^(NSString *line) {
