@@ -32,7 +32,6 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCJB       = @"/var/jb";                  // rootless 根
 static NSString *const XCVer      = @"v0.15-jbroot";                // 认包用，别删
 
 // ---------------------------------------------------------------------------
