@@ -84,22 +84,22 @@ int main(int argc, char **argv) {
     static const char *av_bb_ls[] = {"/bin/busybox", "ls", "/", NULL};
     static const char *av_bb_sh[] = {"/bin/busybox", "sh", "-c", "echo SMOKE-OK", NULL};
 
-    const char *const *argv;
+    const char *const *cmd_argv;
     if (!strcmp(mode, "oneshot-echo")) {
-        argv = av_echo;
+        cmd_argv = av_echo;
     } else if (!strcmp(mode, "busybox-true")) {
-        argv = av_bb_true;
+        cmd_argv = av_bb_true;
     } else if (!strcmp(mode, "busybox-ls")) {
-        argv = av_bb_ls;
+        cmd_argv = av_bb_ls;
     } else if (!strcmp(mode, "busybox-sh")) {
-        argv = av_bb_sh;
+        cmd_argv = av_bb_sh;
     } else {
-        argv = av_sh;
+        cmd_argv = av_sh;
     }
 
     ish_embed_spawn_opts_t sp;
     memset(&sp, 0, sizeof(sp));
-    sp.argv = argv;
+    sp.argv = cmd_argv;
     sp.cwd = "/";
     sp.envp = NULL;
     sp.allocate_tty = 0;
