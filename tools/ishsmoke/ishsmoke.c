@@ -444,6 +444,9 @@ int main(int argc, char **argv) {
         cmd_argv = av_ios_build;
         wd_sec = 600;
         timeout_ms = 540000;
+    } else if (!strcmp(mode, "provision") || !strcmp(mode, "check-provision")) {
+        wd_sec = 1800;      /* 装 400MB 工具链很慢，看门狗放宽 */
+        timeout_ms = 1500000;
     } else if (!strcmp(mode, "net-check")) {
         cmd_argv = av_net_check;
         timeout_ms = 40000;
@@ -496,10 +499,17 @@ int main(int argc, char **argv) {
         }
 
         int bad = 0;
+        /* 拆成两批装：一次拉 400MB+ 容易把 iSH 的 JIT 页顶崩（实测第 74 秒 SIGSEGV 在 jit_crash_handler） */
         bad |= run_script(inst,
-            "apk add --no-cache clang17 clang17-libs clang17-headers lld lld-libs "
-            "llvm17-libs make binutils zip xz 2>&1 | tail -8",
-            "apk", 600000);
+            "apk add --no-cache clang17 clang17-libs clang17-headers lld lld-libs llvm17-libs "
+            "2>&1 | tail -6; apk cache clean 2>/dev/null; echo BATCH-1-DONE",
+            "apk-1", 900000);
+        if (bad == 0) {
+            bad |= run_script(inst,
+                "apk add --no-cache make binutils zip xz 2>&1 | tail -6; "
+                "apk cache clean 2>/dev/null; echo BATCH-2-DONE",
+                "apk-2", 600000);
+        }
         if (bad == 0) {
             push_file(inst, sdk_path, "cat > /tmp/sdk.tar.xz");
             push_file(inst, ldid_path, "cat > /tmp/ldid");

@@ -83,10 +83,17 @@ jobs:
           xcrun simctl boot "$DEV" 2>/dev/null || true
           xcrun simctl bootstatus "$DEV" -b
           : > /tmp/provision.log
-          perl -e 'alarm shift; exec @ARGV' 1500 \
-            xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision \
-            /tmp/iPhoneOS16.5.sdk.tar.xz /tmp/ldid_linux_aarch64 2>&1 | tee -a /tmp/provision.log
-          grep -q 'PROVISION-OK' /tmp/provision.log || { echo "✗ 预置没跑到 PROVISION-OK"; tail -40 /tmp/provision.log; exit 1; }
+          # iSH 的 JIT 有偶发崩溃（实测装 400MB 工具链时 SIGSEGV 在 jit_crash_handler），整步最多重试 2 次
+          ok=0
+          for attempt in 1 2; do
+            echo "===== provision attempt $attempt =====" | tee -a /tmp/provision.log
+            perl -e 'alarm shift; exec @ARGV' 1500 \
+              xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs provision \
+              /tmp/iPhoneOS16.5.sdk.tar.xz /tmp/ldid_linux_aarch64 2>&1 | tee -a /tmp/provision.log || true
+            if grep -q 'PROVISION-OK' /tmp/provision.log; then ok=1; break; fi
+            echo "---- attempt $attempt 失败，重试 ----" | tee -a /tmp/provision.log
+          done
+          [ "$ok" = "1" ] || { echo "✗ 预置没跑到 PROVISION-OK"; tail -50 /tmp/provision.log; exit 1; }
           # 再干净启一次：sqlite 正常关闭会把 WAL 并回主库，之后删掉 -wal/-shm 才安全
           perl -e 'alarm shift; exec @ARGV' 300 \
             xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs check-provision 2>&1 | tee -a /tmp/provision.log
