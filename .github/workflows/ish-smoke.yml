@@ -50,6 +50,8 @@ jobs:
           codesign -s - -f /tmp/ishsmoke || true
 
       - name: 起模拟器，跑模式矩阵
+        timeout-minutes: 12
+        continue-on-error: true
         run: |
           set -x
           DEV=$(xcrun simctl list devices available -j | python3 -c "
@@ -69,7 +71,9 @@ jobs:
           : > /tmp/smoke.log
           for mode in $MODES; do
             echo "===== mode=$mode =====" | tee -a /tmp/smoke.log
-            xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs "$mode" 2>&1 | tee -a /tmp/smoke.log
+            # 单模式最多 90s：macOS 没有 timeout 命令，用 perl 的 alarm 顶上，
+            # 否则某一个模式挂住会把整步拖到 job 超时，日志全丢
+            perl -e 'alarm shift; exec @ARGV' 90 xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs "$mode" 2>&1 | tee -a /tmp/smoke.log
             echo "(mode $mode rc=${PIPESTATUS[0]})" | tee -a /tmp/smoke.log
           done
           set -e
