@@ -79,7 +79,7 @@ static UIButton *XCIconBtn(NSString *sym, CGFloat pt, UIColor *tint, id target, 
 }
 
 static UIView *XCHairline(UIColor *c) {
-    UIView *v = [[UIView alloc] initWithFrame:CGRectZero];
+    UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     v.backgroundColor = c ?: XCLine();
     return v;
 }
@@ -2256,11 +2256,11 @@ static BOOL XCNameOK(NSString *s) {
                               : @"SDK 自动";
 
     // ---- 顶栏（Xcode 单行工具条）----
-    self.header = [[UIView alloc] initWithFrame:CGRectZero];
+    self.header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.header.backgroundColor = XCBar();
     [self.view addSubview:self.header];
 
-    UIView *hline = [[UIView alloc] initWithFrame:CGRectZero];
+    UIView *hline = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     hline.backgroundColor = XCLine();
     hline.tag = 9101;
     [self.header addSubview:hline];
@@ -2269,13 +2269,13 @@ static BOOL XCNameOK(NSString *s) {
     self.sideBtn = XCIconBtn(@"sidebar.left", 14, XCDim(), self, @selector(onToggleSidebar));
     [self.header addSubview:self.sideBtn];
 
-    self.markBox = [[UIView alloc] initWithFrame:CGRectZero];
+    self.markBox = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.markBox.backgroundColor = XCAccent();
     self.markBox.layer.cornerRadius = 5;
     self.markBox.clipsToBounds = YES;
     [self.header addSubview:self.markBox];
 
-    UILabel *mark = [[UILabel alloc] initWithFrame:CGRectZero];
+    UILabel *mark = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     mark.text = @"X";
     mark.font = [UIFont systemFontOfSize:11 weight:UIFontWeightHeavy];
     mark.textColor = [UIColor whiteColor];
@@ -2283,14 +2283,14 @@ static BOOL XCNameOK(NSString *s) {
     mark.tag = 9102;
     [self.markBox addSubview:mark];
 
-    self.projLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.projLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.projLbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     self.projLbl.textColor = XCText();
     self.projLbl.text = @"XCPad";
     self.projLbl.lineBreakMode = NSLineBreakByTruncatingTail;
     [self.header addSubview:self.projLbl];
 
-    self.titleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.titleLbl.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
     self.titleLbl.textColor = XCDim2();
     self.titleLbl.text = XCVer;
@@ -2316,12 +2316,12 @@ static BOOL XCNameOK(NSString *s) {
     [self refreshRouteBtn];
 
     // 右：状态灯 + 文字 + 调试区 / 更多
-    self.statusDot = [[UIView alloc] initWithFrame:CGRectZero];
+    self.statusDot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.statusDot.backgroundColor = XCDim2();
     self.statusDot.layer.cornerRadius = 3.5;
     [self.header addSubview:self.statusDot];
 
-    self.statusPill = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.statusPill = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.statusPill.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
     self.statusPill.textColor = XCDim();
     self.statusPill.textAlignment = NSTextAlignmentRight;
@@ -2335,7 +2335,7 @@ static BOOL XCNameOK(NSString *s) {
     [self.header addSubview:self.moreBtn];
 
     // ---- 左栏：图标分段 + 过滤条（Xcode Navigator）----
-    self.navHead = [[UIView alloc] initWithFrame:CGRectZero];
+    self.navHead = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.navHead.backgroundColor = XCNav();
     [self.view addSubview:self.navHead];
 
@@ -2355,7 +2355,7 @@ static BOOL XCNameOK(NSString *s) {
     bReload.tag = 9201;
     [self.navHead addSubview:bReload];
 
-    self.filterField = [[UITextField alloc] initWithFrame:CGRectZero];
+    self.filterField = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.filterField.delegate = self;
     self.filterField.backgroundColor = XCBg();
     self.filterField.layer.cornerRadius = 5;
@@ -2380,7 +2380,7 @@ static BOOL XCNameOK(NSString *s) {
     [self.navHead addSubview:self.filterField];
 
     // 左栏底部工具条（Xcode Navigator 底部的 ＋）
-    self.navFoot = [[UIView alloc] initWithFrame:CGRectZero];
+    self.navFoot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.navFoot.backgroundColor = XCNav();
     [self.view addSubview:self.navFoot];
     UIView *footHair = XCHairline(XCLine());
@@ -2419,20 +2419,20 @@ static BOOL XCNameOK(NSString *s) {
     [self.view addSubview:self.vline];
 
     // ---- 编辑区：文件标签条 + 跳转条 ----
-    self.tabBar = [[UIView alloc] initWithFrame:CGRectZero];
+    self.tabBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.tabBar.backgroundColor = XCBar();
     [self.view addSubview:self.tabBar];
 
-    self.tabsScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.tabsScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.tabsScroll.showsHorizontalScrollIndicator = NO;
     self.tabsScroll.alwaysBounceHorizontal = YES;
     [self.tabBar addSubview:self.tabsScroll];
 
-    self.jumpBar = [[UIView alloc] initWithFrame:CGRectZero];
+    self.jumpBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.jumpBar.backgroundColor = XCBg();
     [self.tabBar addSubview:self.jumpBar];
 
-    self.crumbLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.crumbLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.crumbLbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     self.crumbLbl.textColor = XCDim();
     self.crumbLbl.textAlignment = NSTextAlignmentLeft;
@@ -2446,7 +2446,7 @@ static BOOL XCNameOK(NSString *s) {
     self.settingsBtn = XCIconBtn(@"gearshape", 13, XCDim(), self, @selector(onSettings));
     [self.tabBar addSubview:self.settingsBtn];
 
-    self.emptyView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.emptyView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.emptyView.backgroundColor = XCBg();
     [self.view addSubview:self.emptyView];
     [self buildEmptyState];
@@ -2520,7 +2520,7 @@ static BOOL XCNameOK(NSString *s) {
     bHideLog.tag = 9302;
     [self.consoleHead addSubview:bHideLog];
 
-    self.issueChip = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.issueChip = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.issueChip.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightMedium];
     self.issueChip.textColor = XCDim2();
     self.issueChip.text = @"无问题";
@@ -2648,11 +2648,11 @@ static BOOL XCNameOK(NSString *s) {
 
     // 左组
     self.sideBtn.frame = CGRectMake(pad, (toolH - 28) * 0.5, 28, 28);
-    CGFloat cur = CGRectGetMaxX(self.sideBtn.frame) + 8;
+    CGFloat cur = ((self.sideBtn.frame).origin.x + (self.sideBtn.frame).size.width) + 8;
     self.markBox.frame = CGRectMake(cur, (toolH - 20) * 0.5, 20, 20);
     ((UILabel *)[self.markBox viewWithTag:9102]).frame = self.markBox.bounds;
     self.markBox.hidden = (W < 520);
-    cur = self.markBox.hidden ? cur : CGRectGetMaxX(self.markBox.frame) + 9;
+    cur = self.markBox.hidden ? cur : ((self.markBox.frame).origin.x + (self.markBox.frame).size.width) + 9;
 
     // 中组贴住右组
     CGFloat routeW = (W < 760) ? 76 : 92;
@@ -2954,14 +2954,14 @@ static BOOL XCNameOK(NSString *s) {
     self.emptyIcon.contentMode = UIViewContentModeCenter;
     [self.emptyView addSubview:self.emptyIcon];
 
-    self.emptyTitle = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.emptyTitle = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.emptyTitle.text = @"没有打开的编辑器";
     self.emptyTitle.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     self.emptyTitle.textColor = XCDim();
     self.emptyTitle.textAlignment = NSTextAlignmentCenter;
     [self.emptyView addSubview:self.emptyTitle];
 
-    self.emptyHint = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.emptyHint = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.emptyHint.text = @"在左边挑一个文件，或用左下角 ＋ 新建项目";
     self.emptyHint.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
     self.emptyHint.textColor = XCDim2();
