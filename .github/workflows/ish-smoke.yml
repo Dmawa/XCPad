@@ -52,9 +52,23 @@ jobs:
           file /tmp/ishsmoke
           codesign -s - -f /tmp/ishsmoke || true
 
+      - name: 宿主侧下 iOS SDK 存根与 ldid
+        run: |
+          set -x
+          # guest 里下 17MB 卡住了（emulation + github），改由宿主下、再推进 guest，
+          # 这也正是 App 侧要走的路线（URLSession 下完 -> session_write 灌进去）
+          curl -sSL --max-time 300 -o /tmp/iPhoneOS16.5.sdk.tar.xz \
+            https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz
+          curl -sSL --max-time 300 -o /tmp/ldid_linux_aarch64 \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_aarch64
+          ls -l /tmp/iPhoneOS16.5.sdk.tar.xz /tmp/ldid_linux_aarch64
+
       - name: 起模拟器，跑模式矩阵
         timeout-minutes: 20
         continue-on-error: true
+        env:
+          SDK_TAR: /tmp/iPhoneOS16.5.sdk.tar.xz
+          LDID_BIN: /tmp/ldid_linux_aarch64
         run: |
           set -x
           DEV=$(xcrun simctl list devices available -j | python3 -c "
@@ -72,14 +86,15 @@ jobs:
           # @tty 暂不进矩阵：allocate_tty=1 的 run_oneshot 会挂在 pty 上（已确认），
           # 探针自带 alarm(120) 兜底，取消注释即可单独复核
           # apk-install 必须排在最前：它在同一个 fakefs 里装 gcc，后面的 gcc-hello 才能编
-          MODES="oneshot-echo clang-install ios-install ios-build"
+          MODES="oneshot-echo clang-install ios-install-host ios-build"
           set +e
           : > /tmp/smoke.log
           for mode in $MODES; do
             echo "===== mode=$mode =====" | tee -a /tmp/smoke.log
             # 单模式最多 90s：macOS 没有 timeout 命令，用 perl 的 alarm 顶上，
             # 否则某一个模式挂住会把整步拖到 job 超时，日志全丢
-            perl -e 'alarm shift; exec @ARGV' 90 xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs "$mode" 2>&1 | tee -a /tmp/smoke.log
+            perl -e 'alarm shift; exec @ARGV' 600 \
+              xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs "$mode" "$SDK_TAR" "$LDID_BIN" 2>&1 | tee -a /tmp/smoke.log
             echo "(mode $mode rc=${PIPESTATUS[0]})" | tee -a /tmp/smoke.log
           done
           set -e

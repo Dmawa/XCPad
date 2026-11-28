@@ -108,6 +108,74 @@ static void show(const char *tag, const uint8_t *buf, size_t len) {
     fflush(stdout);
 }
 
+/* 把宿主文件灌进 guest：spawn 一个 cat > path 的会话，靠 session_write 推字节。
+ * App 侧下完 SDK 要送进 guest 也是同一条路——ish_embed 没有挂载点，只有 stdin。 */
+static int push_file(ish_embed_instance_t *inst, const char *host_path, const char *guest_cmd) {
+    ish_embed_spawn_opts_t sp;
+    memset(&sp, 0, sizeof(sp));
+    static const char *sh_argv[] = {"/bin/sh", "-c", NULL, NULL};
+    sh_argv[2] = guest_cmd;
+    sp.argv = sh_argv;
+    sp.cwd = "/";
+    sp.allocate_tty = 0;
+    sp.merge_stderr_into_stdout = 1;
+    sp.timeout_ms = 600000;
+
+    ish_embed_session_t *sess = NULL;
+    int rc = ish_embed_spawn(inst, &sp, &sess);
+    if (rc != ISH_OK) {
+        printf("PUSH-SPAWN-FAIL rc=%d (%s)\n", rc, ish_embed_strerror(rc));
+        return rc;
+    }
+
+    FILE *fh = fopen(host_path, "rb");
+    if (!fh) {
+        printf("PUSH-OPEN-FAIL %s\n", host_path);
+        ish_embed_session_close(sess);
+        return -1;
+    }
+
+    static uint8_t chunk[65536];
+    size_t sent = 0;
+    for (;;) {
+        size_t n = fread(chunk, 1, sizeof chunk, fh);
+        if (n == 0) {
+            break;
+        }
+        rc = ish_embed_session_write(sess, chunk, n);
+        if (rc != ISH_OK) {
+            printf("PUSH-WRITE-FAIL sent=%zu rc=%d\n", sent, rc);
+            break;
+        }
+        sent += n;
+    }
+    fclose(fh);
+    printf("PUSH-SENT %zu bytes -> %s\n", sent, guest_cmd);
+    ish_embed_session_close_stdin(sess);
+
+    for (int i = 0; i < 120; i++) {
+        uint8_t *buf = NULL;
+        size_t len = 0;
+        int kind = 0;
+        uint64_t seq = 0;
+        int32_t ec = 0, sg = 0;
+        rc = ish_embed_session_read(sess, 2000, &buf, &len, &kind, &seq, &ec, &sg);
+        if (buf) {
+            ish_embed_free(buf);
+        }
+        if (rc != ISH_OK) {
+            printf("PUSH-READ-FAIL rc=%d\n", rc);
+            break;
+        }
+        if (kind == 3) {
+            printf("PUSH-EXIT exit=%d signal=%d\n", ec, sg);
+            break;
+        }
+    }
+    ish_embed_session_close(sess);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -230,9 +298,18 @@ int main(int argc, char **argv) {
         "/bin/sh", "-c",
         "mkdir -p /tmp/h; "
         "printf '#include <stdio.h>\nint main(void){puts(\"IOS-HELLO\");return 0;}\n' > /tmp/h/hello.c; "
-        "echo '--- link ---'; "
+        "echo '--- link try1 (--ld-path) ---'; "
         "clang -target arm64-apple-ios16.0 -isysroot /opt/sdk/iPhoneOS16.5.sdk "
-        "-fuse-ld=lld --ld-path=/usr/bin/ld64.lld -O0 /tmp/h/hello.c -o /tmp/h/hello 2>&1 | tail -25; "
+        "--ld-path=/usr/bin/ld64.lld -O0 /tmp/h/hello.c -o /tmp/h/hello 2>&1 | tail -25; "
+        "if [ ! -f /tmp/h/hello ]; then "
+        "echo '--- link try2 (ld.lld 符号链接 + -fuse-ld) ---'; "
+        "ln -sf /usr/bin/ld64.lld /usr/bin/ld.lld; "
+        "clang -target arm64-apple-ios16.0 -isysroot /opt/sdk/iPhoneOS16.5.sdk "
+        "-fuse-ld=lld -O0 /tmp/h/hello.c -o /tmp/h/hello 2>&1 | tail -25; "
+        "fi; "
+        "echo '--- driver verbose ---'; "
+        "clang -target arm64-apple-ios16.0 -isysroot /opt/sdk/iPhoneOS16.5.sdk "
+        "--ld-path=/usr/bin/ld64.lld -O0 /tmp/h/hello.c -o /tmp/h/hello -### 2>&1 | tail -6; "
         "echo '--- file ---'; ls -l /tmp/h/hello 2>&1; file /tmp/h/hello 2>&1; "
         "echo '--- sign ---'; "
         "((/opt/ldid -S /tmp/h/hello && echo SIGN-OK) || echo SIGN-FAIL); "
@@ -334,6 +411,65 @@ int main(int argc, char **argv) {
     double tm_boot1 = now_ms();
     printf("BOOT-OK\n");
     printf("TIME boot_ms=%.0f\n", tm_boot1 - tm_boot0);
+
+    /* 专用通道：宿主把 SDK + ldid 推进 guest（App 侧走的是同一条路） */
+    if (!strcmp(mode, "ios-install-host")) {
+        const char *sdk_path = (argc > 3) ? argv[3] : NULL;
+        const char *ldid_path = (argc > 4) ? argv[4] : NULL;
+        printf("HOSTPUSH sdk=%s ldid=%s\n", sdk_path ? sdk_path : "(null)",
+               ldid_path ? ldid_path : "(null)");
+        if (!sdk_path || !ldid_path) {
+            printf("MFMT|mode=%s|tty=0|rc=-1|exit=-1|sig=0|to=1|ok=0\n", mode);
+            ish_embed_shutdown(inst, 1000);
+            return 13;
+        }
+        double tp0 = now_ms();
+        push_file(inst, sdk_path, "mkdir -p /opt && cat > /tmp/sdk.tar.xz");
+        push_file(inst, ldid_path, "mkdir -p /opt && cat > /opt/ldid && chmod +x /opt/ldid");
+        printf("TIME push_ms=%.0f\n", now_ms() - tp0);
+
+        static const char *av_x[] = {
+            "/bin/sh", "-c",
+            "echo '--- extract ---'; mkdir -p /opt/sdk; "
+            "tar -xJf /tmp/sdk.tar.xz -C /opt/sdk 2>&1 | tail -3; "
+            "ls -d /opt/sdk/*.sdk 2>&1 | head -2; "
+            "du -sh /opt/sdk 2>/dev/null | head -1; "
+            "echo '--- ldid ---'; /opt/ldid 2>&1 | head -3",
+            NULL
+        };
+        ish_embed_spawn_opts_t sp2;
+        memset(&sp2, 0, sizeof sp2);
+        sp2.argv = av_x;
+        sp2.cwd = "/";
+        sp2.allocate_tty = 0;
+        sp2.merge_stderr_into_stdout = 1;
+        sp2.timeout_ms = 600000;
+        ish_embed_oneshot_result_t res2;
+        memset(&res2, 0, sizeof res2);
+        double tx0 = now_ms();
+        int rcx = ish_embed_run_oneshot(inst, &sp2, &res2);
+        printf("TIME extract_ms=%.0f\n", now_ms() - tx0);
+        int okx = 0;
+        if (rcx == ISH_OK) {
+            show("stdout", res2.stdout_buf, res2.stdout_len);
+            show("stderr", res2.stderr_buf, res2.stderr_len);
+            printf("oneshot: exit=%d signal=%d timeout=%d\n",
+                   res2.exit_code, res2.signal, res2.timed_out);
+            okx = (res2.exit_code == 0 && res2.signal == 0);
+            if (res2.stdout_buf) {
+                ish_embed_free(res2.stdout_buf);
+            }
+            if (res2.stderr_buf) {
+                ish_embed_free(res2.stderr_buf);
+            }
+        } else {
+            printf("EXTRACT-FAIL rc=%d (%s)\n", rcx, ish_embed_strerror(rcx));
+        }
+        ish_embed_shutdown(inst, 3000);
+        printf("MFMT|mode=%s|tty=0|rc=%d|exit=%d|sig=0|to=0|ok=%d\n", mode, rcx, okx, okx);
+        printf(okx ? "SMOKE-PASS\n" : "SMOKE-FAIL\n");
+        return okx ? 0 : 12;
+    }
 
     ish_embed_spawn_opts_t sp;
     memset(&sp, 0, sizeof(sp));
