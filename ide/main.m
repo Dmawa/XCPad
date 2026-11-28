@@ -32,7 +32,7 @@ static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
 static NSString *const XCJB       = @"/var/jb";                  // rootless 根
-static NSString *const XCVer      = @"v0.8-wizard";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.8.1-launch";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -744,9 +744,19 @@ static BOOL XCNameOK(NSString *s) {
     [self.nameField addTarget:self action:@selector(onNameChanged) forControlEvents:UIControlEventEditingChanged];
     [self.stack addArrangedSubview:[self boxWithLabel:@"Product Name" content:self.nameField]];
 
-    self.bundleField = [self fieldWithPlaceholder:@"com.fujiang.myapp"];
-    [self.bundleField addTarget:self action:@selector(onBundleTyped) forControlEvents:UIControlEventEditingChanged];
-    [self.stack addArrangedSubview:[self boxWithLabel:@"Bundle Identifier" content:self.bundleField]];
+    if ([self.kind isEqualToString:@"app"]) {
+        self.bundleField = [self fieldWithPlaceholder:@"com.fujiang.myapp"];
+        [self.bundleField addTarget:self action:@selector(onBundleTyped)
+                  forControlEvents:UIControlEventEditingChanged];
+        [self.stack addArrangedSubview:[self boxWithLabel:@"Bundle Identifier" content:self.bundleField]];
+    } else {
+        // dylib 没有 bundle id；deb 的 Package 名字自动生成，不用人填
+        self.bundleField = nil;
+        NSString *why = [self.kind isEqualToString:@"plugin"]
+            ? @"dylib 没有包名（注入哪个 App 在 Filter.plist 里改）"
+            : @"deb 的 Package 自动用 com.fujiang.名字";
+        [self.stack addArrangedSubview:[self readOnlyRow:@"Bundle Identifier" value:why]];
+    }
 
     [self.stack addArrangedSubview:[self readOnlyRow:@"Language" value:@"Objective-C"]];
     [self.stack addArrangedSubview:[self readOnlyRow:@"Interface" value:@"UIKit（纯代码）"]];
@@ -894,7 +904,7 @@ static BOOL XCNameOK(NSString *s) {
 
 - (void)onNameChanged {
     NSString *name = self.nameField.text ?: @"";
-    if (!self.bundleTouched) {
+    if (self.bundleField && !self.bundleTouched) {
         self.bundleField.text = name.length
             ? [NSString stringWithFormat:@"com.fujiang.%@", [name lowercaseString]]
             : @"";
@@ -941,8 +951,11 @@ static BOOL XCNameOK(NSString *s) {
         [self presentViewController:ac animated:YES completion:nil];
         return;
     }
-    NSString *bundle = [(self.bundleField.text ?: @"") stringByTrimmingCharactersInSet:
-                        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *bundle = @"";
+    if (self.bundleField) {
+        bundle = [(self.bundleField.text ?: @"") stringByTrimmingCharactersInSet:
+                  [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
     if (!bundle.length) bundle = [NSString stringWithFormat:@"com.fujiang.%@", [name lowercaseString]];
     NSString *minios = (self.minIdx == 0) ? @"14.0" : @"16.0";
     NSString *kind = self.kind;
@@ -1275,11 +1288,15 @@ static BOOL XCNameOK(NSString *s) {
                                              selector:@selector(onBecameActive)
                                                  name:UIApplicationDidBecomeActiveNotification
                                                object:nil];
-    // 切后台就存一份界面状态，下次打开回到同一页
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(onEnterBackground:)
-                                                 name:UIApplicationDidEnterBackgroundNotification
-                                               object:nil];
+    // 切后台 / 失活 / 被杀之前都存一份界面状态，下次打开回到同一页
+    for (NSString *n in @[UIApplicationDidEnterBackgroundNotification,
+                          UIApplicationWillResignActiveNotification,
+                          UIApplicationWillTerminateNotification]) {
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(onEnterBackground:)
+                                                     name:n
+                                                   object:nil];
+    }
 
     [self reloadList];
     [self updateStatus];
@@ -1674,10 +1691,32 @@ static BOOL XCNameOK(NSString *s) {
                                              selector:@selector(applySyntax)
                                                object:nil];
     [self performSelector:@selector(applySyntax) withObject:nil afterDelay:0.4];
+    // 打字也别丢：1 秒没动静就存一份界面状态
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                             selector:@selector(saveUIState)
+                                               object:nil];
+    [self performSelector:@selector(saveUIState) withObject:nil afterDelay:1.0];
+}
+
+- (void)textViewDidEndEditing:(UITextView *)textView {
+    [self saveUIState];
 }
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
     if (scrollView == self.editor) [self.gutter setNeedsDisplay];
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if (scrollView == self.editor) [self saveUIState];
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if (scrollView == self.editor && !decelerate) [self saveUIState];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self saveUIState];
 }
 
 - (void)applySyntax {
@@ -1907,6 +1946,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
     if (self.openFile.length) d[@"file"]    = self.openFile;
     d[@"navTab"]  = @(self.navTab);
     d[@"console"] = @(self.consoleVisible);
+    d[@"arch"]    = self.buildArch ?: @"arm64";
     d[@"scroll"]  = @((double)self.editor.contentOffset.y);
     d[@"sel"]     = @((unsigned long long)self.editor.selectedRange.location);
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -1935,8 +1975,10 @@ static NSString *const XCStateKey = @"XCPadUIState";
         self.sectLbl.text = (tab == 1) ? @"ISSUES" : ((tab == 2) ? @"PRODUCTS" : @"PROJECT");
         [self reloadList];
 
-        // 3) 调试区
+        // 3) 调试区 + 架构
         if ([d[@"console"] boolValue]) [self setConsoleVisible:YES];
+        NSString *arch = d[@"arch"];
+        if ([arch isKindOfClass:[NSString class]] && arch.length) self.buildArch = arch;
 
         // 4) 上次打开的文件 + 光标 + 滚动
         NSString *file = d[@"file"];
@@ -2365,6 +2407,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
     self.console.hidden = !v;
     self.consoleHead.hidden = !v;
     [self.view setNeedsLayout];
+    [self saveUIState];
 }
 
 - (void)onToggleConsole {
