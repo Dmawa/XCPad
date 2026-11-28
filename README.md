@@ -152,6 +152,33 @@ uicache -p /var/jb/Applications/XCPad.app
   会一直 `No such file`，v0.15 起自己扫真实根，启动就把探测结果打在调试区第一屏。
   细节见 `docs/越狱实测-技术要点.md` 附录 B。
 
+### A4.5 一条命令装完编译引擎（推荐：沙盒版 App 也能编译）
+
+实测已经把结论定死了（诊断 v0.18-probe2）：沙盒 App 能 `dlopen` 包内 dylib，但 `posix_spawn` 包内二进制直接 `errno=1 (Operation not permitted)`。**所以“把 clang 全塞进 IPA”这条路彻底走不通**，编译必须落在沙盒外。
+
+`XCPad-engine-0.18.deb` 就是把“沙盒外”做成一个包：
+
+```sh
+dpkg -i /var/mobile/Documents/XCPad-engine-0.18.deb
+```
+
+它做四件事：
+
+1. `Depends: python3, clang, ld64, ldid, curl, unzip` —— Sileo/dpkg 会自己把工具链拉齐，不用手动 apt install；
+2. 把稳定入口 `/var/mobile/XCPad/xcpd-boot.sh` 写到**真实根**（不在 jbroot 里），每次启动自己重新解析 jbroot，所以 jbroot 名字变了也不会傻掉；
+3. 装 LaunchDaemon（`com.fujiang.xcpd`，`RunAtLoad` + `KeepAlive`），开机自起、崩了自拉；
+4. 没有 SDK 时后台下一份（解到 `/var/mobile/XCPad/sdk/iPhoneOS.sdk`，日志 `sdk-fetch.log`）。
+
+装完回到 TrollStore 版 XCPad 点「构建」，它自己会走 `127.0.0.1:8231`。自检：
+
+```sh
+launchctl print system/com.fujiang.xcpd | head -20   # 服务在不在
+tail -30 /var/mobile/XCPad/xcpd-boot.log              # 入口解析到哪个 jbroot
+tail -30 /var/mobile/XCPad/sdk-fetch.log              # SDK 下到了没
+```
+
+重新越狱后：plist 落在 jbroot 里会跟着没，再跑一次上面那条 `dpkg -i` 就行（入口脚本和 SDK 在真实根，不用重下）。
+
 ### A3.6 沙盒为什么拦三层，以及 v0.18 在测什么
 
 同一句「读不到工具链」其实是三层，权限各不相同（实测报告见 `docs/越狱实测-技术要点.md` 附录 C）：

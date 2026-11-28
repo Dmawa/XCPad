@@ -189,6 +189,35 @@ jobs:
           ls -lh build/XCPad-root.deb
           shasum -a 256 build/XCPad-root.deb
 
+      - name: 打编译引擎 deb（xcpd 守护进程：沙盒版 App 靠它编译）
+        run: |
+          set -euxo pipefail
+          python3 install/engine/build.py build/XCPad-engine.deb
+          python3 - <<'PY'
+          import gzip, io, tarfile
+          b = open("build/XCPad-engine.deb", "rb").read()
+          assert b.startswith(b"!<arch>\n"), "不是 ar 格式"
+          assert b"control.tar.gz" in b and b"data.tar.gz" in b, "缺 control/data"
+          # 解开 control.tar.gz 确认 postinst 真的在里面且可执行
+          off, found = 8, None
+          while off + 60 <= len(b):
+              hdr = b[off:off+60]
+              name = hdr[0:16].decode().strip()
+              size = int(hdr[48:58].decode().strip())
+              data = b[off+60:off+60+size]
+              if name.startswith("control"):
+                  found = data
+              off += 60 + size + (size % 2)
+          assert found, "control.tar.gz 没解出来"
+          tf = tarfile.open(fileobj=io.BytesIO(gzip.decompress(found)))
+          names = {m.name: m for m in tf.getmembers()}
+          assert "./postinst" in names, "缺 postinst"
+          assert names["./postinst"].mode & 0o100, "postinst 没可执行位"
+          print("✓ engine deb %d B, postinst %d B" % (len(b), names["./postinst"].size))
+          PY
+          ls -lh build/XCPad-engine.deb
+          shasum -a 256 build/XCPad-engine.deb
+
       - name: 上传 IPA + deb
         uses: actions/upload-artifact@v4
         with:
@@ -197,5 +226,6 @@ jobs:
             XCPad-root.ipa
             XCPad-sandbox.ipa
             build/XCPad-root.deb
+            build/XCPad-engine.deb
           if-no-files-found: error
           retention-days: 30
