@@ -100,55 +100,63 @@ static NSString *XCIQuote(NSString *s) {
     return [NSString stringWithFormat:@"'%@'", q];
 }
 
-// 关键：iOS 上 NSURL.path 会把 /var 解析成 /private/var，
-// 拿它去 guest 里 mkdir 出来的是一棵不同的树，后面的 cd 必然 ENOENT。
-// 所以一律把路径改写成「用户给的 projectDir + 相对路径」。
-- (NSArray<NSDictionary *> *)collectEntriesUnder:(NSString *)projectDir {
-    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+// 别依赖 NSURLEnumerator / NSURL.path：iOS 上 /var 会被解析成 /private/var，
+// 建目录和 cd 会落到两棵不同的树（v0.26 就是这么 ENOENT 的）。
+// 这里改成纯字符串遍历：host 路径和 guest 路径从同一个 projectDir 拼出来，天然一致。
+- (void)walkHost:(NSString *)hostDir
+         guestDir:(NSString *)guestDir
+           into:(NSMutableArray<NSDictionary *> *)out
+            sum:(unsigned long long *)sum
+          depth:(int)depth
+            log:(void (^)(NSString *))emit {
+    if (depth > 8) {
+        return;
+    }
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *canon = [projectDir stringByResolvingSymlinksInPath];
-    unsigned long long sum = 0;
-
-    NSURL *rootURL = [NSURL fileURLWithPath:projectDir isDirectory:YES];
-    NSDirectoryEnumerator<NSURL *> *en = [fm enumeratorAtURL:rootURL
-                                  includingPropertiesForKeys:@[NSURLIsDirectoryKey, NSURLFileSizeKey]
-                                                     options:NSDirectoryEnumerationSkipsHiddenFiles
-                                                errorHandler:^BOOL(NSURL *url, NSError *error) {
-        return YES;
-    }];
-    for (NSURL *u in en) {
-        NSNumber *isDir = nil;
-        [u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:NULL];
-        if (isDir.boolValue) {
-            NSString *n = u.lastPathComponent;
-            if ([n isEqualToString:@"build"] || [n isEqualToString:@".git"]) {
-                [en skipDescendants];
-            }
+    NSError *err = nil;
+    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:hostDir error:&err];
+    if (!names) {
+        emit([NSString stringWithFormat:@"[B] 读目录失败 %@：%@", hostDir, err.localizedDescription ?: @"未知"]);
+        return;
+    }
+    for (NSString *name in names) {
+        if ([name isEqualToString:@".git"] || [name isEqualToString:@"build"] || [name hasPrefix:@"."]) {
             continue;
         }
-        NSString *hostPath = u.path;
-        NSString *rel = nil;
-        if ([hostPath hasPrefix:canon]) {
-            rel = [hostPath substringFromIndex:canon.length];
-        } else if ([hostPath hasPrefix:projectDir]) {
-            rel = [hostPath substringFromIndex:projectDir.length];
-        }
-        if (rel.length == 0) {
+        NSString *h = [hostDir stringByAppendingPathComponent:name];
+        NSString *g = [guestDir stringByAppendingPathComponent:name];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:h isDirectory:&isDir]) {
             continue;
         }
-        NSString *guest = XCINormalize([projectDir stringByAppendingString:rel]);
-        NSData *data = [NSData dataWithContentsOfFile:hostPath];
-        if (data.length == 0) {
+        if (isDir) {
+            [self walkHost:h guestDir:g into:out sum:sum depth:depth + 1 log:emit];
+            continue;
+        }
+        NSData *data = [NSData dataWithContentsOfFile:h];
+        if (!data) {
+            emit([NSString stringWithFormat:@"[B] 读不到文件（跳过）%@", name]);
             continue;
         }
         if (data.length > kMaxFileBytes) {
+            emit([NSString stringWithFormat:@"[B] 跳过 >4MB 的文件 %@", name]);
             continue;
         }
-        if (sum + data.length > kMaxTotalBytes) {
+        if (*sum + data.length > kMaxTotalBytes) {
+            emit([NSString stringWithFormat:@"[B] 超过 24MB 总量上限，跳过 %@", name]);
             continue;
         }
-        sum += data.length;
-        [out addObject:@{@"guest" : guest, @"data" : data, @"host" : hostPath}];
+        *sum += data.length;
+        [out addObject:@{@"guest" : XCINormalize(g), @"data" : data, @"host" : h}];
+    }
+}
+
+- (NSArray<NSDictionary *> *)collectEntriesUnder:(NSString *)projectDir log:(void (^)(NSString *))emit {
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    unsigned long long sum = 0;
+    [self walkHost:projectDir guestDir:XCINormalize(projectDir) into:out sum:&sum depth:0 log:emit];
+    if (out.count == 0) {
+        emit(@"[B] 一个文件都没扫到：项目目录是空的 / 只有 build·.git / 全是隐藏文件？");
     }
     return out;
 }
@@ -171,7 +179,7 @@ static NSString *XCIQuote(NSString *s) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *guestProj = XCINormalize(projectDir);
 
-        NSArray<NSDictionary *> *entries = [self collectEntriesUnder:projectDir];
+        NSArray<NSDictionary *> *entries = [self collectEntriesUnder:projectDir log:emit];
         unsigned long long total = 0;
         for (NSDictionary *e in entries) {
             total += [e[@"data"] length];
