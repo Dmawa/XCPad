@@ -250,12 +250,30 @@ def route_a_why():
     return ""
 
 
-def route_b_why():
-    if not os.path.isdir(os.path.join(THEOSLAB, "fs")):
-        return "缺运行时 %s/fs（见 jailed/README.md）" % THEOSLAB
-    if not os.access(os.path.join(THEOSLAB, "theoslab-build"), os.X_OK):
-        return "缺适配器 %s/theoslab-build" % THEOSLAB
+def theos_native_ready():
+    if not os.path.isdir(os.path.join(THEOS, "makefiles")):
+        return "缺 Theos（%s 里没有 makefiles）" % THEOS
+    if not find_tool("make"):
+        return "缺 make（apt install make）"
+    if not find_tool("clang"):
+        return "缺 clang"
     return ""
+
+
+def route_b_backend():
+    """B 的后端：theoslab = 内嵌 Linux；native = 用设备自己的 clang 跑 Theos make package。"""
+    if os.path.isdir(os.path.join(THEOSLAB, "fs")) and \
+       os.access(os.path.join(THEOSLAB, "theoslab-build"), os.X_OK):
+        return "theoslab", ""
+    why = theos_native_ready()
+    if why:
+        return "", "缺运行时 %s/fs；原生 Theos 也起不来：%s" % (THEOSLAB, why)
+    return "native", ""
+
+
+def route_b_why():
+    _backend, why = route_b_backend()
+    return why
 
 
 def routes_status():
@@ -265,7 +283,8 @@ def routes_status():
         "theoslab": THEOSLAB,
         "routes": {
             "a": {"id": "a", "name": "原生（越狱）", "ready": not aw, "why": aw},
-            "b": {"id": "b", "name": "TheosLab（内嵌 Linux）", "ready": not bw, "why": bw},
+            "b": {"id": "b", "name": "TheosLab（内嵌 Linux）", "ready": not bw, "why": bw,
+                  "backend": route_b_backend()[0]},
         },
     }
 
@@ -344,22 +363,37 @@ def collect_artifacts(project):
 def run_build(job, project, then_install, route="auto", sdk=""):
     try:
         route = resolve_route(route)
+        b_backend = ""
+        if route == "b":
+            b_backend, _why_b = route_b_backend()
+            if not b_backend:
+                job.add("! 路线 B 用不了: " + _why_b)
+                job.add("  已自动降级到路线 A（设备自带 clang，产物一样能出）")
+                route = "a"
         job.add("== 路线 %s" % ("A 原生（越狱工具链）" if route == "a" else "B TheosLab（内嵌 Linux）"))
         use_sdk = sdk if (sdk and os.path.isdir(sdk)) else current_sdk()
         if use_sdk:
             job.add("== SDK  %s" % use_sdk)
 
-        if route == "b":
-            why = route_b_why()
-            if why:
-                job.add("✗ 路线 B 现在用不了: " + why)
-                job.add("   装好 TheosLab 运行时后重试，或在界面上切回路线 A")
-                job.finish(3)
-                return
+        if route == "b" and b_backend == "theoslab":
             cmd = [os.path.join(THEOSLAB, "theoslab-build"), project]
             env = env_for_build()
             env["XCP_ROUTE"] = "b"
             env["THEOSLAB_ROOTFS"] = os.path.join(THEOSLAB, "fs")
+        elif route == "b":
+            if not os.path.isfile(os.path.join(project, "Makefile")):
+                job.add("! 这个目录没有 Makefile（Theos 项目才有），B 改用 A 的构建脚本")
+                module = os.path.join(project, "xc_build.sh")
+                if not os.path.isfile(module):
+                    job.add("✗ 目录里没有 xc_build.sh 或 Makefile")
+                    job.finish(2)
+                    return
+                cmd = [sh_path(), "./xc_build.sh"]
+            else:
+                job.add("== Theos 原生：make package（用设备自带 clang，不需要内嵌 Linux）")
+                cmd = ["make", "package", "FINALPACKAGE=1"]
+            env = env_for_build()
+            env["XCP_ROUTE"] = "b"
         else:
             module = os.path.join(project, "xc_build.sh")
             if os.path.isfile(module):

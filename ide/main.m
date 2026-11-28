@@ -51,7 +51,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.21-kit";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.22-route";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -4640,8 +4640,8 @@ static NSString *const XCStateKey = @"XCPadUIState";
     // 只要落在白名单（共享目录 / App 容器）里就放行。
     NSString *dir = self.projectRoot;
     gXCDaemonSdk = XCPickedSDK();
-    [self logLine:[NSString stringWithFormat:@"$ POST /api/build {dir: %@, route: %@}",
-                     dir, self.routeChoice ?: @"auto"]
+    [self logLine:[NSString stringWithFormat:@"$ POST /api/build {dir: %@, route: %@, sdk: %@}",
+                     dir, self.routeChoice ?: @"auto", XCPickedSDK() ?: @"自动"]
             color:[UIColor systemGrayColor]];
 
     __weak typeof(self) weakSelf = self;
@@ -5187,7 +5187,19 @@ static NSString *const XCStateKey = @"XCPadUIState";
 }
 
 - (void)onRoute {
-    NSArray *titles = @[@"A 原生（越狱工具链）", @"B TheosLab（内嵌 Linux）", @"自动（A 可用走 A）"];
+    NSDictionary *st = [XCXcpd probe:0.7];
+    NSDictionary *rs = [st[@"routes"] isKindOfClass:[NSDictionary class]] ? st[@"routes"] : nil;
+    NSDictionary *rr = [rs[@"routes"] isKindOfClass:[NSDictionary class]] ? rs[@"routes"] : nil;
+    NSDictionary *rb = [rr[@"b"] isKindOfClass:[NSDictionary class]] ? rr[@"b"] : nil;
+    BOOL bReady = [rb[@"ready"] boolValue];
+    NSString *bBackend = [rb[@"backend"] isKindOfClass:[NSString class]] ? rb[@"backend"] : @"";
+    NSString *bTitle = @"B TheosLab（内嵌 Linux）· 缺运行时";
+    if (bReady) {
+        bTitle = [bBackend isEqualToString:@"theoslab"] ? @"B TheosLab（内嵌 Linux）"
+                                                       : @"B Theos（原生 make package）";
+    }
+
+    NSArray *titles = @[@"A 原生（越狱工具链）", bTitle, @"自动（A 可用走 A）"];
     NSArray *vals = @[@"a", @"b", @"auto"];
     __weak typeof(self) ws = self;
     XCShowSheet(self, @"编译路线",
@@ -5201,7 +5213,8 @@ static NSString *const XCStateKey = @"XCPadUIState";
         XCWriteText(@"/var/jb/opt/xcpad/route.choice", [val stringByAppendingString:@"\n"]);
         [s refreshRouteBtn];
         if ([val isEqualToString:@"b"]) {
-            [s flash:@"已记下 B：App 内跑不了内嵌 Linux，请用 xcp-serve + Safari"];
+            [s flash:(bReady ? [NSString stringWithFormat:@"路线 B 就绪（%@）", bBackend]
+                             : @"B 缺运行时，构建会自动降级到路线 A")];
         } else {
             [s flash:[NSString stringWithFormat:@"路线：%@", [s routeLabel]]];
         }
