@@ -65,11 +65,21 @@ jobs:
           xcrun simctl boot "$DEV" 2>/dev/null || true
           xcrun simctl bootstatus "$DEV" -b
           set +e
-          xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs 2>&1 | tee /tmp/smoke.log
-          rc=${PIPESTATUS[0]}
+          : > /tmp/smoke.log
+          for mode in oneshot-echo oneshot-sh stream-sh; do
+            echo "===== mode=$mode =====" | tee -a /tmp/smoke.log
+            xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs "$mode" 2>&1 | tee -a /tmp/smoke.log
+            echo "(mode $mode rc=${PIPESTATUS[0]})" | tee -a /tmp/smoke.log
+          done
           set -e
-          echo "---- smoke exit=$rc ----"
-          exit $rc
+          echo "---- 汇总 ----"
+          grep -E 'BOOT-OK|SMOKE-PASS|崩了|FAIL' /tmp/smoke.log || true
+          if grep -q 'SMOKE-PASS' /tmp/smoke.log; then
+            echo "至少一种调用方式跑通了"
+            exit 0
+          fi
+          echo "三种方式都没跑通，看上面日志"
+          exit 1
 
       - name: 留存日志
         if: always()

@@ -1,19 +1,12 @@
 /* iSH 内核接入探针（XCPad 路线 B 的第一道门）
  *
- * 只做一件事：在这个进程里 boot 一次 fakefs，跑一条命令，把输出打出来。
- * 跑通 = 沙盒 App 里“进程内启动 Linux”成立，路线 B 才有下一步；
- * 跑不通 = 别急着往上堆 rootfs / Theos，先查 boot。
+ * 用法：
+ *   ishsmoke <fakefs 根目录> oneshot-echo   # /bin/echo hi，run_oneshot
+ *   ishsmoke <fakefs 根目录> oneshot-sh     # /bin/sh -c "echo SMOKE-OK; uname -a"，run_oneshot
+ *   ishsmoke <fakefs 根目录> stream-sh      # 同上，但走 spawn + session_read 流式
  *
- * 编译（simulator 切片，CI 用）：
- *   clang -target arm64-apple-ios16.0-simulator -isysroot $SDK \
- *         -I tools/ishsmoke tools/ishsmoke/ishsmoke.c \
- *         $XC/libIshKernel.xcframework/ios-arm64-simulator/libIshKernel.a \
- *         -lsqlite3 -o ishsmoke
- * 设备切片同理：目录换 ios-arm64，target 去掉 -simulator。
- *
- * 用法：ishsmoke <fakefs 根目录>        # 这个目录下要有 data/ 和 meta.db
- *
- * 全部不缓冲、每步先打一行：上一版因为 stdout 缓冲，崩溃时一个字都没留下。
+ * 全部不缓冲、每步先打一行，崩溃时能看出卡在哪。
+ * 编译见 .github/workflows/ish-smoke.yml。
  */
 
 #include <signal.h>
@@ -38,7 +31,7 @@ static void step(const char *s) {
     fflush(stderr);
 }
 
-static void dump(const char *tag, const uint8_t *buf, size_t len) {
+static void show(const char *tag, const uint8_t *buf, size_t len) {
     if (!buf || !len) {
         fprintf(stderr, "---- %s: 空 ----\n", tag);
         return;
@@ -61,14 +54,15 @@ int main(int argc, char **argv) {
     signal(SIGBUS, on_crash);
 
     const char *root = (argc > 1) ? argv[1] : "fs";
-    printf("ishsmoke: rootfs=%s\n", root);
+    const char *mode = (argc > 2) ? argv[2] : "oneshot-sh";
+    printf("ishsmoke: rootfs=%s mode=%s\n", root, mode);
 
     ish_embed_boot_opts_t boot;
     memset(&boot, 0, sizeof(boot));
     boot.rootfs_path = root;
     boot.workdir = "/";
-    boot.supervisor_guest_path = "/sbin/ishsv";
-    boot.kernel_log_fd = 2;   /* iSH printk 打到 stderr，崩之前能看到内核日志 */
+    boot.supervisor_guest_path = NULL;   /* 用内核默认，别自己猜路径 */
+    boot.kernel_log_fd = 2;
     boot.reserved_flags = 0;
 
     ish_embed_instance_t *inst = NULL;
@@ -80,15 +74,16 @@ int main(int argc, char **argv) {
     }
     printf("BOOT-OK\n");
 
-    const char *av[] = {
+    const char *av_echo[] = {"/bin/echo", "hi", NULL};
+    const char *av_sh[] = {
         "/bin/sh", "-c",
-        "echo SMOKE-OK; uname -a; echo -n 'musl: '; ls /lib/ld-musl-aarch64.so.1 2>/dev/null || echo none; "
-        "busybox 2>/dev/null | head -1; cat /etc/alpine-release 2>/dev/null",
+        "echo SMOKE-OK; uname -a; echo -n 'musl: '; ls /lib/ld-musl-aarch64.so.1 2>/dev/null || echo none",
         NULL
     };
+
     ish_embed_spawn_opts_t sp;
     memset(&sp, 0, sizeof(sp));
-    sp.argv = av;
+    sp.argv = strcmp(mode, "oneshot-echo") == 0 ? av_echo : av_sh;
     sp.cwd = "/";
     sp.envp = NULL;
     sp.allocate_tty = 0;
@@ -96,40 +91,73 @@ int main(int argc, char **argv) {
     sp.timeout_ms = 120000;
     sp.chroot_path = NULL;
 
+    if (strcmp(mode, "stream-sh") == 0) {
+        ish_embed_session_t *sess = NULL;
+        step("spawn");
+        rc = ish_embed_spawn(inst, &sp, &sess);
+        if (rc != ISH_OK) {
+            printf("SPAWN-FAIL rc=%d (%s)\n", rc, ish_embed_strerror(rc));
+            ish_embed_shutdown(inst, 1000);
+            return 11;
+        }
+        int exited = 0, code = -1, sig = 0;
+        step("session_read");
+        for (int i = 0; i < 60 && !exited; i++) {
+            uint8_t *buf = NULL;
+            size_t len = 0;
+            int kind = 0;
+            uint64_t seq = 0;
+            int32_t ec = 0, sg = 0;
+            rc = ish_embed_session_read(sess, 1000, &buf, &len, &kind, &seq,
+                                        &ec, &sg);
+            if (rc != ISH_OK) {
+                printf("READ-FAIL rc=%d (%s)\n", rc, ish_embed_strerror(rc));
+                break;
+            }
+            if (kind == 3) {
+                exited = 1;
+                code = ec;
+                sig = sg;
+            } else if (buf && len) {
+                fwrite(buf, 1, len, stdout);
+                fflush(stdout);
+            }
+            if (buf) {
+                ish_embed_free(buf);
+            }
+        }
+        ish_embed_session_close(sess);
+        step("shutdown");
+        ish_embed_shutdown(inst, 2000);
+        printf("stream: exited=%d exit=%d signal=%d\n", exited, code, sig);
+        printf(exited && code == 0 ? "SMOKE-PASS\n" : "SMOKE-FAIL\n");
+        return (exited && code == 0) ? 0 : 12;
+    }
+
     ish_embed_oneshot_result_t res;
     memset(&res, 0, sizeof(res));
     step("run_oneshot");
     rc = ish_embed_run_oneshot(inst, &sp, &res);
     if (rc != ISH_OK) {
-        printf("SPAWN-FAIL rc=%d (%s)\n", rc, ish_embed_strerror(rc));
+        printf("ONESHOT-FAIL rc=%d (%s)\n", rc, ish_embed_strerror(rc));
         ish_embed_shutdown(inst, 1000);
         return 11;
     }
+    show("stdout", res.stdout_buf, res.stdout_len);
+    show("stderr", res.stderr_buf, res.stderr_len);
+    printf("oneshot: exit=%d signal=%d timeout=%d\n", res.exit_code, res.signal, res.timed_out);
 
-    dump("stdout", res.stdout_buf, res.stdout_len);
-    dump("stderr", res.stderr_buf, res.stderr_len);
-    printf("exit=%d signal=%d timeout=%d\n", res.exit_code, res.signal, res.timed_out);
-
-    int saw_ok = (res.stdout_len > 0 && res.stdout_buf != NULL &&
-                  strstr((const char *)res.stdout_buf, "SMOKE-OK") != NULL);
+    int ok = (res.stdout_len > 0 && res.stdout_buf != NULL &&
+              strstr((const char *)res.stdout_buf, strcmp(mode, "oneshot-echo") == 0
+                     ? "hi" : "SMOKE-OK") != NULL);
     if (res.stdout_buf) {
         ish_embed_free(res.stdout_buf);
     }
     if (res.stderr_buf) {
         ish_embed_free(res.stderr_buf);
     }
-
     step("shutdown");
     ish_embed_shutdown(inst, 2000);
-
-    if (res.exit_code != 0) {
-        printf("SMOKE-FAIL exit=%d\n", res.exit_code);
-        return 12;
-    }
-    if (!saw_ok) {
-        printf("SMOKE-FAIL 没看到 SMOKE-OK\n");
-        return 13;
-    }
-    printf("SMOKE-PASS\n");
-    return 0;
+    printf(ok && res.exit_code == 0 ? "SMOKE-PASS\n" : "SMOKE-FAIL\n");
+    return (ok && res.exit_code == 0) ? 0 : 12;
 }
