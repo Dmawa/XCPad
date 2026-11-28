@@ -403,6 +403,14 @@ static NSString *XCIQuote(NSString *s) {
             [script appendFormat:@"head -c %lu > %@\n", (unsigned long)n, XCIQuote(e[@"guest"])];
         }
         [script appendFormat:@"cd %@ || exit 127\n", XCIQuote(guestProj)];
+        // 自证：工程脚本长什么样、环境里到底有什么（真机排障只能靠日志）
+        [script appendString:@"echo '[B] --- 构建脚本前 3 行 ---'\n"];
+        [script appendString:@"sed -n '1,3p' xc_build.sh 2>/dev/null || true\n"];
+        [script appendString:@"echo '[B] --- 环境 ---'\n"];
+        [script appendString:@"echo \"PATH=$PATH\"\n"];
+        [script appendString:@"echo \"SDK=$SDK THEOS=$THEOS\"\n"];
+        [script appendString:@"ls -d /opt/theos /opt/sdk/*.sdk /opt/xcpad/bin/clang 2>&1 | head -5\n"];
+        [script appendString:@"echo '[B] --- 开始执行 ---'\n"];
         [script appendFormat:@"%@\n", command];
 
         emit([NSString stringWithFormat:@"[B] guest: %@", guestProj]);
