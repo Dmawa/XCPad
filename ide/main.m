@@ -32,7 +32,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.15-jbroot";                // 认包用，别删
+static NSString *const XCVer      = @"v0.16-daemonshare";           // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -3405,21 +3405,19 @@ static NSString *const XCStateKey = @"XCPadUIState";
 
     self.building = NO;
     [self setBuildStatus:@"编不了" color:[UIColor systemRedColor]];
-    [self alertTitle:@"这个装法编不了"
+    [self alertTitle:@"这个装法要开守护进程"
              message:[NSString stringWithFormat:
-        @"本地起不了 sh、没有可用 clang、守护进程也没开。\n\n%@\n\n"
-        @"能编的两条路，挑一条：\n\n"
-        @"一、装常驻守护进程（推荐：一次装好，开机自启）\n"
-        @"  在 NewTerm 里跑一次：\n"
-        @"    sh /var/jb/opt/xcpad/install/05-daemon.sh\n"
-        @"  临时起一次也行：xcp-serve start（重启就没了）\n"
-        @"  回来再点「构建」，App 会自动走 127.0.0.1:8231。\n\n"
-        @"二、装成越狱形态（App 自己就能编）\n"
-        @"  cp -R XCPad.app /var/jb/Applications/\n"
-        @"  ldid -S/var/jb/opt/xcpad/entitlements-jb.plist /var/jb/Applications/XCPad.app/XCPad\n"
-        @"  uicache -p /var/jb/Applications/XCPad.app; sbreload\n\n"
-        @"（这是报告 4.4 的结论：TrollStore 装的 App 带沙盒，exec 一律被拒；"
-        @"特权只能待在守护进程或 /var/jb/Applications 里的 App。）", XCEnvReport()]];
+        @"%@\n\n"
+        @"结论：TrollStore 装的 App 带沙盒，看不到越狱根、也起不了进程，"
+        @"所以编译必须交给守护进程。\n\n"
+        @"一步就好（NewTerm 里跑）：\n"
+        @"    xcp-serve start\n"
+        @"没有这个命令就跑：\n"
+        @"    sh /var/jb/opt/xcpad/tools/xcp-serve start\n\n"
+        @"想开机自启（可选）：\n"
+        @"    sh /var/jb/opt/xcpad/install/05-daemon.sh\n\n"
+        @"回来点「▶ 构建」，会自动走 127.0.0.1:8231。"
+        @"项目就留在 App 自己的沙盒里也能编——守护进程读得到它。", XCEnvReport()]];
 }
 
 - (void)buildViaDaemon:(BOOL)installAfter status:(NSDictionary *)st {
@@ -3436,13 +3434,15 @@ static NSString *const XCStateKey = @"XCPadUIState";
                      st[@"clang"] ?: @"?", st[@"sdk"] ?: @"?"]
             color:[UIColor systemGrayColor]];
 
-    NSString *rel = [self relToRoot:self.projectRoot];
+    // 项目可能在 App 自己的沙盒容器里；守护进程是特权进程，绝对路径能直接读，
+    // 只要落在白名单（共享目录 / App 容器）里就放行。
+    NSString *dir = self.projectRoot;
     [self logLine:[NSString stringWithFormat:@"$ POST /api/build {dir: %@, route: %@}",
-                     rel, self.routeChoice ?: @"auto"]
+                     dir, self.routeChoice ?: @"auto"]
             color:[UIColor systemGrayColor]];
 
     __weak typeof(self) weakSelf = self;
-    [XCXcpd buildDir:rel
+    [XCXcpd buildDir:dir
                route:self.routeChoice ?: @"auto"
              install:installAfter
               onLine:^(NSString *line) { [weakSelf handleOutputLine:line]; }

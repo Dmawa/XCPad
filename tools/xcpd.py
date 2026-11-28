@@ -111,20 +111,45 @@ def log(msg):
     sys.stderr.flush()
 
 
+# 守护进程可以动手的地方：共享目录 + App 自己的沙箱容器。
+# TrollStore 装的 App 项目就在它自己的容器里（App 看不见越狱，守护进程两边都看得见）。
+ALLOWED_ROOTS = [ROOT, "/var/mobile/Containers/Data/Application"]
+
+
 def safe_path(rel, must_exist=False):
-    """把相对路径限制在 ROOT 内，防 ../ 逃逸。"""
-    rel = (rel or "").strip().lstrip("/")
-    p = os.path.realpath(os.path.join(ROOT, rel))
-    root = os.path.realpath(ROOT)
-    if p != root and not p.startswith(root + os.sep):
-        raise ValueError("路径越界: %s" % rel)
+    """相对路径按 ROOT 拼；绝对路径只放行白名单，防乱跑。"""
+    raw = (rel or "").strip()
+    if raw.startswith("/rootfs/"):
+        raw = raw[len("/rootfs"):]
+    if raw.startswith("/"):
+        p = os.path.realpath(raw)
+        hit = False
+        for a in ALLOWED_ROOTS:
+            ra = os.path.realpath(a)
+            if p == ra or p.startswith(ra + os.sep):
+                hit = True
+                break
+        if not hit:
+            raise ValueError("路径不在白名单: %s" % rel)
+    else:
+        p = os.path.realpath(os.path.join(ROOT, raw))
+        root = os.path.realpath(ROOT)
+        if p != root and not p.startswith(root + os.sep):
+            raise ValueError("路径越界: %s" % rel)
     if must_exist and not os.path.exists(p):
         raise ValueError("不存在: %s" % rel)
     return p
 
 
 def rel_of(p):
-    return os.path.relpath(p, os.path.realpath(ROOT)).replace(os.sep, "/")
+    """ROOT 里的给相对路径；App 容器里的原样返回绝对路径。"""
+    rp = os.path.realpath(p)
+    root = os.path.realpath(ROOT)
+    if rp == root:
+        return ""
+    if rp.startswith(root + os.sep):
+        return os.path.relpath(rp, root).replace(os.sep, "/")
+    return rp
 
 
 def sh(cmd):

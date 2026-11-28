@@ -143,7 +143,10 @@ uicache -p /var/jb/Applications/XCPad.app
   2. **没 sh 但守护进程开着**（`xcp-serve start`，127.0.0.1:8231）→ App 只发 HTTP，编译在守护进程里做；这条专治 TrollStore 沙盒装法（报告 4.4：沙盒 App 一律 `exec` 被拒）；
   3. **两者都没有但机器上有 clang** → **免 shell 直编**：`clang` / `ldid` / `python3 ipa.py` 直接 `posix_spawn`（`XCRunner runExec:`），不经过任何 shell；App 和插件都能出。
   三条都不通才弹窗，弹窗第一行是 `App 视角：/var/jb 可读=? clang=? ldid=? python3=?`，一眼分清是沙盒拦着还是工具没装。
-- 状态栏右下角有版本号（`v0.15-jbroot`），**装了新包先认这个**，对不上就是没装上。
+- 状态栏右下角有版本号（`v0.16-daemonshare`），**装了新包先认这个**，对不上就是没装上。
+- **TrollStore 装的 App 编不了，这是设计如此**：沙盒里看不到越狱根、也起不了进程。
+  开一次守护进程就能编，项目留在 App 沙盒里也行（守护进程读得到）：
+  `xcp-serve start`，或 `sh /var/jb/opt/xcpad/tools/xcp-serve start`。
 - **roothide 用户必看**：`/var/jb` 是虚拟路径，真实根叫 jbroot（随机名，在
   `/var/containers/Bundle/Application/.jbroot-*`）。App 里写死 `/var/jb/usr/bin/clang`
   会一直 `No such file`，v0.15 起自己扫真实根，启动就把探测结果打在调试区第一屏。

@@ -11,11 +11,14 @@
 # 不带就没法 exec 子进程。所以编译必须在「普通 CLI 进程」里。
 # ---------------------------------------------------------------------------
 set -u
-export PATH=/var/jb/usr/bin:/var/jb/basebin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export PATH=/usr/bin:/bin:/usr/local/bin:/basebin:/var/jb/usr/bin:/var/jb/bin:/usr/sbin:/sbin
 
 PY=/var/jb/usr/bin/python3
-[ -x "$PY" ] || PY=python3
+[ -x "$PY" ] || PY=$(command -v python3 2>/dev/null || echo /var/jb/usr/bin/python3)
+# roothide：/var/jb 可能是虚拟路径，退到 jbroot 语义的 /opt，再退到脚本自己旁边
 DAEMON=/var/jb/opt/xcpad/tools/xcpd.py
+[ -f "$DAEMON" ] || DAEMON=/opt/xcpad/tools/xcpd.py
+[ -f "$DAEMON" ] || DAEMON=$(cd "$(dirname "$0")" 2>/dev/null && pwd)/xcpd.py
 ROOT="${XCP_ROOT:-/var/mobile/XCPad}"
 PORT="${XCP_PORT:-8231}"
 LOG=/tmp/xcpd.log
