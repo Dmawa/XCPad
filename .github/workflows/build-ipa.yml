@@ -69,6 +69,14 @@ jobs:
           nm -u "$BIN" | grep -q UIApplicationMain || { echo "✗ 没引用 UIApplicationMain"; exit 1; }
           echo "✓ arm64 / iOS $MINOS / UIKit / UIApplicationMain 全齐"
 
+      - name: 编一个包内探针（xcprobe：验证沙盒 App 能不能执行包里的二进制）
+        run: |
+          set -euxo pipefail
+          clang -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 ide/xcprobe.c \
+                -o build/XCPad.app/xcprobe
+          file build/XCPad.app/xcprobe
+          otool -l build/XCPad.app/xcprobe | grep -A3 LC_BUILD_VERSION | head -6
+
       - name: 把模板和工具塞进 App 包（这样 IPA 直接装也能新建 / 构建）
         run: |
           set -euxo pipefail

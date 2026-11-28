@@ -32,7 +32,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.16-daemonshare";           // 认包用，别删
+static NSString *const XCVer      = @"v0.17-probe";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -1100,6 +1100,13 @@ static NSString *XCEnvReport(void) {
      (access(sdk.fileSystemRepresentation, R_OK) == 0 ? sdk : @"✗ 设备没自带")];
     if (sh)         [m appendFormat:@"\n起进程 %@", XCSpawnTest(sh, @[@"-c", @"true"])];
     else if (c)     [m appendFormat:@"\n起进程 %@", XCSpawnTest(c, @[@"--version"])];
+    // 包里自带的 xcprobe：这一条决定"工具链能不能整体内置进 IPA"
+    NSString *probe = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"xcprobe"];
+    if (XCExists(probe)) {
+        [m appendFormat:@"\n包内二进制 %@", XCSpawnTest(probe, @[])];
+    } else {
+        [m appendString:@"\n包内二进制 ⚠ 没有 xcprobe（这个包不是 v0.17）"];
+    }
     return m;
 }
 
