@@ -201,7 +201,7 @@ static NSString *XCBuiltinBuildSH(void) {
            "  $(ls *.m 2>/dev/null) -framework Foundation -framework UIKit \\\n"
            "  -o build/Payload/$NAME.app/$NAME\n"
            "cp Info.plist build/Payload/$NAME.app/Info.plist\n"
-           "printf 'APPL????' > build/Payload/$NAME.app/PkgInfo\n"
+           "printf 'APPL\077\077\077\077' > build/Payload/$NAME.app/PkgInfo\n"
            "chmod 755 build/Payload/$NAME.app/$NAME\n"
            "if [ -f entitlements.plist ]; then \"$LDID\" -Sentitlements.plist build/Payload/$NAME.app/$NAME; else \"$LDID\" -S build/Payload/$NAME.app/$NAME; fi\n"
            "TOOLS=${XCPAD_TOOLS:-/var/jb/opt/xcpad/tools}\n"
@@ -394,8 +394,12 @@ static NSRange XCRangeForLine(NSString *text, NSInteger line) {
 }
 
 // ---------------------------------------------------------------------------
-// 命令执行器：posix_spawn /bin/sh -c，逐行回调
+// 命令执行器：posix_spawn <找得到的 sh> -c，逐行回调
 // ---------------------------------------------------------------------------
+// 前置声明：定义在文件后面（第 600 行附近），这里先用
+static NSString *XCShellCandidates(void);
+static NSString *XCShellPath(void);
+
 typedef void (^XCLineBlock)(NSString *line);
 typedef void (^XCDoneBlock)(int status);
 
