@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env sh
 # XCPad 越狱编译自检 v1
 # 用法：NewTerm 里整段粘贴；或传到设备后 `sh xc-smoke.sh`
 # 判据：最后 FAIL=0 且 PASS>=6  →  这台机器能本地编 iOS 程序

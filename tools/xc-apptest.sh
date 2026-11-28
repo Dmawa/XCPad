@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env sh
 # xc-apptest.sh —— 测「这个应用」自己的越狱编译链（不是只测 clang）
 #
 # 走 IDE 真正会走的那几条路：

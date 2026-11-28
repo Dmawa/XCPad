@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env sh
 # ---------------------------------------------------------------------------
 # 01-toolchain.sh —— 越狱设备装编译链（按实机报告的路径与版本对齐）
 #
@@ -12,6 +12,21 @@
 #   uiopen / opainject / uicache      /var/jb/usr/bin
 # ---------------------------------------------------------------------------
 set -e
+
+# iOS 16 没有 /bin/sh，脚本都靠 PATH 里的 sh。装完工具链确保至少有一个 sh
+ensure_sh() {
+    [ -x /var/jb/bin/sh ] && return 0
+    [ -x /var/jb/usr/bin/sh ] && return 0
+    for c in /var/jb/usr/bin/dash /var/jb/usr/bin/bash; do
+        if [ -x "$c" ]; then
+            ln -sf "$c" /var/jb/bin/sh 2>/dev/null || ln -sf "$c" /var/jb/usr/bin/sh 2>/dev/null || true
+            echo "  ↳ 补了 sh 软链: $c"
+            return 0
+        fi
+    done
+    echo "  ! 没找到 dash/bash，构建脚本会起不来，先 apt install dash"
+}
+ensure_sh
 export PATH=/var/jb/usr/bin:/var/jb/basebin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin
 export DEBIAN_FRONTEND=noninteractive
 
@@ -72,3 +87,6 @@ fi
 
 echo
 echo "✓ 工具链就绪。下一步: sh install/02-sdk.sh"
+
+# 装完再确认一次（dash 是上面 apt 装进来的）
+ensure_sh

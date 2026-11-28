@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env sh
 # XCPad 插件（dylib）构建脚本：clang 编 dylib → ldid 签名 → build/ 出产物
 set -e
 cd "$(dirname "$0")"

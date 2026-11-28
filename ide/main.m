@@ -32,7 +32,7 @@ static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
 static NSString *const XCJB       = @"/var/jb";                  // rootless 根
-static NSString *const XCVer      = @"v0.10-settings";                 // 认包用，别删
+static NSString *const XCVer      = @"v0.11-shell";                 // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -449,14 +449,37 @@ typedef void (^XCDoneBlock)(int status);
         }
         envp[ei] = NULL;
 
+        NSString *shPath = XCShellPath();
+        if (!shPath) {
+            close(fds[0]);
+            close(fds[1]);
+            posix_spawn_file_actions_destroy(&fa);
+            for (NSUInteger i = 0; i < ei; i++) free(envp[i]);
+            free(envp);
+            NSString *msg = [NSString stringWithFormat:
+                             @"✗ 这台机器上找不到可执行的 sh，试过：%@",
+                             XCShellCandidates()];
+            NSString *msg2 = @"  装一下 dash：apt install dash（新终端里跑），再回来点「构建」";
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (onLine) {
+                    onLine(msg);
+                    onLine(msg2);
+                }
+                if (onDone) onDone(-1);
+            });
+            return;
+        }
+
+        char *shC = strdup(shPath.UTF8String);
         char *argv[4];
-        argv[0] = (char *)"/bin/sh";
+        argv[0] = shC;
         argv[1] = (char *)"-c";
         argv[2] = (char *)script.UTF8String;
         argv[3] = NULL;
 
         pid_t pid = 0;
-        int rc = posix_spawn(&pid, "/bin/sh", &fa, NULL, argv, envp);
+        int rc = posix_spawn(&pid, shC, &fa, NULL, argv, envp);
+        free(shC);
         posix_spawn_file_actions_destroy(&fa);
         for (NSUInteger i = 0; i < ei; i++) free(envp[i]);
         free(envp);
@@ -465,7 +488,12 @@ typedef void (^XCDoneBlock)(int status);
 
         if (rc != 0) {
             close(fds[0]);
-            NSString *msg = [NSString stringWithFormat:@"✗ 无法启动 /bin/sh: %s", strerror(rc)];
+            NSString *msg = [NSString stringWithFormat:@"✗ 无法启动 %@: %s（rc=%d）",
+                             shPath, strerror(rc), rc];
+            if (rc == EPERM) {
+                msg = [msg stringByAppendingString:
+                       @"\n  沙盒不让起进程：这个包要装成越狱 App 形态（/var/jb/Applications + platform-application）"];
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (onLine) onLine(msg);
                 if (onDone) onDone(-1);
@@ -574,6 +602,27 @@ static NSString *XCClock(void) {
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"HH:mm";
     return [df stringFromDate:[NSDate date]];
+}
+
+// iOS 16 上根本没有 /bin/sh；越狱机的 sh 全在 /var/jb 下面（dash / bash 提供的）
+static NSString *XCShellCandidates(void) {
+    return @"/var/jb/usr/bin/dash /var/jb/usr/bin/bash /var/jb/usr/bin/sh /var/jb/bin/sh "
+           @"/var/jb/bin/dash /var/jb/usr/bin/zsh /bin/sh /usr/bin/sh /var/jb/usr/local/bin/bash";
+}
+
+static NSString *XCShellPath(void) {
+    static NSString *cached = nil;
+    static BOOL probed = NO;
+    if (probed) return cached;
+    probed = YES;
+    for (NSString *p in [XCShellCandidates() componentsSeparatedByString:@" "]) {
+        if (!p.length) continue;
+        if (access(p.fileSystemRepresentation, X_OK) == 0) {
+            cached = p;
+            break;
+        }
+    }
+    return cached;
 }
 
 static BOOL XCIsWordChar(unichar c) {
@@ -1836,6 +1885,9 @@ static BOOL XCNameOK(NSString *s) {
     [self logLine:[NSString stringWithFormat:@"SDK    %@", XCIsDir(sdkPath) ? sdkPath
                                                                           : @"设备没自带，用 Theos 的"]
             color:XCDim()];
+    NSString *shPath = XCShellPath();
+    [self logLine:[NSString stringWithFormat:@"shell  %@", shPath ?: @"✗ 找不到（构建会失败）"]
+            color:shPath ? XCDim() : [UIColor systemRedColor]];
 }
 
 - (UIButton *)addButton:(NSString *)title action:(SEL)sel {
