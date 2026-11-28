@@ -18,6 +18,7 @@
 #import <sys/wait.h>
 #import <fcntl.h>
 #import <unistd.h>
+#import <sys/stat.h>
 #import <errno.h>
 #import <stdlib.h>
 #import <string.h>
