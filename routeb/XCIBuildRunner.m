@@ -440,6 +440,8 @@ static NSString *XCIQuote(NSString *s) {
         emit([NSString stringWithFormat:@"[B] 工程文件 %lu 个 / %.1f KB",
               (unsigned long)entries.count, total / 1024.0]);
 
+        // 文件不走 stdin：这条通道实测会丢字节（ldid 2901232 推过去只剩 2900216，
+        // 工程文件也被截短），改把内容 base64 塞进脚本 argv —— 一次到位、还能自证。
         NSMutableString *script = [NSMutableString string];
         NSMutableSet<NSString *> *dirs = [NSMutableSet setWithObject:guestProj];
         for (NSDictionary *e in entries) {
@@ -448,18 +450,41 @@ static NSString *XCIQuote(NSString *s) {
                 [dirs addObject:d];
             }
         }
+        [script appendString:@"B64=none\n"];
+        [script appendString:@"if command -v base64 >/dev/null 2>&1; then B64=base64; "
+                            "elif /bin/busybox base64 </dev/null >/dev/null 2>&1; then "
+                            "B64='/bin/busybox base64'; fi\n"];
+        [script appendString:@"[ \"$B64\" = none ] && { echo '[B] guest 里没有 base64，工程文件传不进去'; exit 9; }\n"];
         [script appendString:@"mkdir -p"];
         for (NSString *d in dirs) {
             [script appendFormat:@" %@", XCIQuote(d)];
         }
         [script appendString:@"\n"];
-        // 必须用 head -c：cat 会一直读到 EOF，第一个 cat 就把后面所有文件的内容吞掉。
+
+        NSUInteger embeddedBytes = 0;
+        NSUInteger skippedFiles = 0;
+        NSUInteger writtenFiles = 0;
         for (NSDictionary *e in entries) {
-            NSUInteger n = [e[@"data"] length];
-            [script appendFormat:@"head -c %lu > %@\n", (unsigned long)n, XCIQuote(e[@"guest"])];
+            NSData *d = e[@"data"];
+            NSString *b64 = [d base64EncodedStringWithOptions:0];
+            if (script.length + b64.length > 700 * 1024) {
+                skippedFiles++;
+                continue;
+            }
+            [script appendFormat:@"printf %%s '%@' | $B64 -d > %@\n", b64, XCIQuote(e[@"guest"])];
+            [script appendFormat:@"[ \"$(wc -c < %@)\" = \"%lu\" ] || "
+                                  "{ echo '[B] 文件长度不符，传输被破坏：%@'; exit 8; }\n",
+                                  XCIQuote(e[@"guest"]), (unsigned long)d.length,
+                                  [e[@"guest"] lastPathComponent]];
+            embeddedBytes += d.length;
+            writtenFiles++;
         }
+        [script appendFormat:@"echo '[B] 内嵌文件 %lu 个 / %lu B（跳过 %lu 个大文件）'\n",
+              (unsigned long)writtenFiles, (unsigned long)embeddedBytes, (unsigned long)skippedFiles];
+        [script appendString:@"echo '[B] 文件长度校验通过'\n"];
+        [script appendString:@"echo '[B] main.m 头两行：'\n"];
+        [script appendString:@"head -2 main.m 2>/dev/null || true\n"];
         [script appendFormat:@"cd %@ || exit 127\n", XCIQuote(guestProj)];
-        // 自证：工程脚本长什么样、环境里到底有什么（真机排障只能靠日志）
         [script appendString:@"echo '[B] --- 构建脚本前 3 行 ---'\n"];
         [script appendString:@"sed -n '1,3p' xc_build.sh 2>/dev/null || true\n"];
         [script appendString:@"echo '[B] --- 环境 ---'\n"];
@@ -469,7 +494,7 @@ static NSString *XCIQuote(NSString *s) {
         [script appendString:@"echo '[B] --- 开始执行 ---'\n"];
         [script appendFormat:@"%@\n", command];
 
-        emit([NSString stringWithFormat:@"[B] guest: %@", guestProj]);
+        emit([NSString stringWithFormat:@"[B] 脚本长度 %lu 字符（含 base64）", (unsigned long)script.length]);
 
         __block int finalStatus = -1;
         XCIRouteB *b = [XCIRouteB shared];
@@ -491,14 +516,7 @@ static NSString *XCIQuote(NSString *s) {
             finish(-1);
             return;
         }
-
-        // 注意：脚本是 argv（-c），绝对不能再从 stdin 喂一遍 —— 否则第一个 head -c 会把脚本正文当文件内容吃走。
-        for (NSDictionary *e in entries) {
-            if (handle.finished) {
-                break;
-            }
-            [self feed:e[@"data"] handle:handle];
-        }
+        // 脚本自己就是全部数据，stdin 用不到
         [handle closeInput];
     });
 }
