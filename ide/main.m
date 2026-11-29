@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.46-incremental";              // 认包用，别删
+static NSString *const XCVer      = @"v0.47-listtap";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -3509,6 +3509,12 @@ static void XCAddRecent(NSString *dir) {
     if (@available(iOS 11.0, *)) self.list.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [self.view addSubview:self.list];
 
+    // 左栏和欢迎页同一套点法：单击只选中，双击才进入目录 / 打开文件
+    UITapGestureRecognizer *listTwo =
+        [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onListDoubleTap:)];
+    listTwo.numberOfTapsRequired = 2;
+    [self.list addGestureRecognizer:listTwo];
+
     UIRefreshControl *refresh = [[UIRefreshControl alloc] init];
     [refresh addTarget:self action:@selector(onPullRefresh) forControlEvents:UIControlEventValueChanged];
     self.list.refreshControl = refresh;
@@ -4387,7 +4393,26 @@ static void XCAddRecent(NSString *dir) {
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    // 单击只选中，不动文件/不切目录；真正进去是双击（见 onListDoubleTap:）
+    if ((NSUInteger)indexPath.row >= self.rows.count) return;
+    NSString *name = self.rows[(NSUInteger)indexPath.row];
+    if ([name isEqualToString:@".."]) {
+        self.status.text = @"上级目录（双击进入）";
+    } else if ([self isHintRow:name]) {
+        self.status.text = @"提示行（双击执行）";
+    } else {
+        self.status.text = [NSString stringWithFormat:@"已选 %@（双击打开）", name];
+    }
+}
+
+- (void)onListDoubleTap:(UITapGestureRecognizer *)g {
+    CGPoint pt = [g locationInView:self.list];
+    NSIndexPath *ip = [self.list indexPathForRowAtPoint:pt];
+    if (!ip) return;
+    [self openRowAtIndexPath:ip];
+}
+
+- (void)openRowAtIndexPath:(NSIndexPath *)indexPath {
     NSString *name = self.rows[(NSUInteger)indexPath.row];
     if ([self isHintRow:name]) return;
 
@@ -5603,6 +5628,14 @@ static NSTimer *gBuildLogTimer = nil;
             });
             return;
         }
+        // 顺手在工程目录 build/ 里放一份：guest 里的 build/ 宿主看不见，左栏也就一直是空的
+        NSString *hostBuild = [proj stringByAppendingPathComponent:@"build"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:hostBuild
+                                 withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *hostIpa = [hostBuild stringByAppendingPathComponent:
+                             [NSString stringWithFormat:@"%@.ipa", name]];
+        [data writeToFile:hostIpa options:NSDataWritingAtomic error:NULL];
+
         NSError *err = nil;
         if (![data writeToFile:dest options:NSDataWritingAtomic error:&err]) {
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -5615,6 +5648,9 @@ static NSTimer *gBuildLogTimer = nil;
             [s logLine:[NSString stringWithFormat:@"✓ 产物已导出：%@（%.1f KB）",
                         dest, data.length / 1024.0]
                   color:[UIColor systemGreenColor]];
+            [s logLine:[NSString stringWithFormat:@"✓ 工程里也放了一份：%@/build/%@.ipa", name, name]
+                  color:XCDim()];
+            [s reloadList];
             [s shareArtifactAt:dest];
         });
     });
