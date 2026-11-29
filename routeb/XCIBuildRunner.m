@@ -60,24 +60,42 @@ static const unsigned long long kMaxTotalBytes = 24ull * 1024 * 1024;  // 一次
     NSString *tarball = [bundleRoot stringByAppendingPathComponent:@"routeb/fs.tar"];
     if ([[NSFileManager defaultManager] fileExistsAtPath:tarball]) {
         NSError *terr = nil;
-        NSString *tmpDir = [containerRoot stringByAppendingPathComponent:@"routeb"];
-        [[NSFileManager defaultManager] createDirectoryAtPath:tmpDir
-                                withIntermediateDirectories:YES attributes:nil error:NULL];
-        NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:tarball error:NULL];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        // 先解到 staging 目录，成功后再整体挪成 routeb/fs。
+        // 这样中途失败/被杀不会留下半截 fs（否则每次点构建都要从头再解一遍，看起来就是卡死）。
+        NSString *stage = [containerRoot stringByAppendingPathComponent:@"routeb.build"];
+        [fm removeItemAtPath:stage error:NULL];
+        [fm createDirectoryAtPath:stage withIntermediateDirectories:YES attributes:nil error:NULL];
+
+        NSDictionary *attrs = [fm attributesOfItemAtPath:tarball error:NULL];
         double mb = [attrs fileSize] / 1048576.0;
-        report([NSString stringWithFormat:@"开始解 rootfs.tar（%.0f MB，首次较慢，之后不再解）…", mb]);
+        report([NSString stringWithFormat:@"开始解 rootfs.tar（%.0f MB，首次几分钟，之后秒进）…", mb]);
         double t0 = CFAbsoluteTimeGetCurrent();
-        if (![self extractTar:tarball into:tmpDir progress:report error:&terr]) {
+        if (![self extractTar:tarball into:stage progress:report error:&terr]) {
             if (reason) *reason = [NSString stringWithFormat:@"解 rootfs.tar 失败：%@", terr.localizedDescription];
             return nil;
         }
         double cost = CFAbsoluteTimeGetCurrent() - t0;
-        report([NSString stringWithFormat:@"rootfs.tar 解完，用时 %.1f 秒", cost]);
-        if ([[NSFileManager defaultManager] fileExistsAtPath:meta]) {
-            return dst;
+        report([NSString stringWithFormat:@"rootfs.tar 解完，用时 %.1f 秒，正在落位…", cost]);
+
+        NSString *extracted = [stage stringByAppendingPathComponent:@"fs"];
+        if (![fm fileExistsAtPath:[extracted stringByAppendingPathComponent:@"meta.db"]]) {
+            [fm removeItemAtPath:stage error:NULL];
+            if (reason) *reason = @"rootfs.tar 解开了但没有 meta.db";
+            return nil;
         }
-        if (reason) *reason = @"rootfs.tar 解开了但没有 meta.db";
-        return nil;
+        [fm removeItemAtPath:dst error:NULL];          // 清掉可能残留的半截目录
+        [fm createDirectoryAtPath:[dst stringByDeletingLastPathComponent]
+      withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSError *mvErr = nil;
+        if (![fm moveItemAtPath:extracted toPath:dst error:&mvErr]) {
+            [fm removeItemAtPath:stage error:NULL];
+            if (reason) *reason = [NSString stringWithFormat:@"rootfs 落位失败：%@", mvErr.localizedDescription];
+            return nil;
+        }
+        [fm removeItemAtPath:stage error:NULL];
+        report([NSString stringWithFormat:@"rootfs 就绪：%@", dst]);
+        return dst;
     }
 
     NSString *src = [bundleRoot stringByAppendingPathComponent:@"routeb/fs"];
@@ -144,6 +162,7 @@ static unsigned long long XCIOctal(const uint8_t *field, size_t len) {
     uint8_t hdr[512];
     NSUInteger written = 0;
     unsigned long long bytesWritten = 0;
+    double tLastReport = 0;
 
     while (pos + 512 <= total) {
         NSData *h = [fh readDataOfLength:512];
@@ -210,9 +229,16 @@ static unsigned long long XCIOctal(const uint8_t *field, size_t len) {
             [out closeFile];
             written++;
             bytesWritten += size;
-            if (written % 400 == 0) {
-                report([NSString stringWithFormat:@"[B] 解包中：%lu 个文件 / %.0f MB",
-                        (unsigned long)written, bytesWritten / 1048576.0]);
+            double nowTs = CFAbsoluteTimeGetCurrent();
+            // 按时间报进度（每 2 秒一行），比「每 400 个文件」稳：
+            // 大文件少的时候不会长时间没输出，小文件多的时候也不会刷屏
+            if (nowTs - tLastReport > 2.0) {
+                tLastReport = nowTs;
+                double pct = total ? (100.0 * (double)pos / (double)total) : 0.0;
+                report([NSString stringWithFormat:
+                        @"[B] 解包中：%lu 个文件 / %.0f MB（%.0f%%，已用 %.0f 秒）",
+                        (unsigned long)written, bytesWritten / 1048576.0, pct,
+                        nowTs - tStart]);
                 // 兜底：解包超过 15 分钟就当中断，别让界面永远停在"构建中"
                 if (CFAbsoluteTimeGetCurrent() - tStart > 900) {
                     report(@"[B] 解包超过 15 分钟，判定失败");

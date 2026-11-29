@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.36-routeb-make";              // 认包用，别删
+static NSString *const XCVer      = @"v0.37-routeb-nohang";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -4846,32 +4846,60 @@ static NSString *const XCStateKey = @"XCPadUIState";
     __weak typeof(self) weakSelf = self;
     NSString *bundle = [[NSBundle mainBundle] bundlePath];
     NSString *container = XCRootDir;
+
+    // 这里所有 UI 操作都必须回主线程。之前这几行是在后台队列里直接摸 UIKit，
+    // 真机上表现为「点构建就卡住、一行日志都不出」——这就是那个根因。
+    void (^uiLog)(NSString *, UIColor *) = ^(NSString *s, UIColor *c) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) me = weakSelf;
+            if (me) { [me logLine:s color:c]; }
+        });
+    };
+    void (^uiDone)(int) = ^(int st) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) me = weakSelf;
+            if (me) { [me finishBuild:st]; }
+        });
+    };
+
+    // 心跳：每 15 秒一行，彻底杜绝「界面像死了」
+    __block dispatch_source_t hb = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                          dispatch_get_main_queue());
+    dispatch_source_set_timer(hb, dispatch_time(DISPATCH_TIME_NOW, 15ull * NSEC_PER_SEC),
+                              15ull * NSEC_PER_SEC, 1ull * NSEC_PER_SEC);
+    dispatch_source_set_event_handler(hb, ^{
+        __strong typeof(weakSelf) me = weakSelf;
+        if (!me || !me.building) { dispatch_source_cancel(hb); hb = nil; return; }
+        [me logLine:@"[B] 仍在跑…（每 15 秒一行，说明没死）" color:XCDim()];
+    });
+    dispatch_resume(hb);
+    [UIApplication sharedApplication].idleTimerDisabled = YES;
+
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        __strong typeof(weakSelf) self2 = weakSelf;
-        if (!self2) { return; }
         NSString *reason = nil;
         XCIBuildRunner *runner = [XCIBuildRunner shared];
         NSString *rootfs = [runner prepareRootfsWithBundleRoot:bundle
                                                containerRoot:container
                                                    progress:^(NSString *line) {
-            [weakSelf handleOutputLine:line];
+            __strong typeof(weakSelf) me = weakSelf;
+            if (me) { [me handleOutputLine:line]; }
         }
                                                      reason:&reason];
         if (!rootfs) {
-            [self2 logLine:[NSString stringWithFormat:@"✗ rootfs 准备失败：%@", reason ?: @"原因不明"]
-                     color:[UIColor systemRedColor]];
-            [self2 finishBuild:-1];
+            uiLog([NSString stringWithFormat:@"✗ rootfs 准备失败：%@", reason ?: @"原因不明"],
+                  [UIColor systemRedColor]);
+            uiDone(-1);
             return;
         }
-        [self2 logLine:[NSString stringWithFormat:@"rootfs %@", rootfs] color:XCDim()];
-        [self2 logLine:@"boot 内核中（首次会挂载 fakefs，稍等）…" color:XCDim()];
+        uiLog([NSString stringWithFormat:@"rootfs %@", rootfs], XCDim());
+        uiLog(@"boot 内核中（首次会挂载 fakefs，可能要几十秒）…", XCDim());
         if (![runner ensureBooted:rootfs reason:&reason]) {
-            [self2 logLine:[NSString stringWithFormat:@"✗ 内核 boot 失败：%@", reason ?: @"原因不明"]
-                     color:[UIColor systemRedColor]];
-            [self2 finishBuild:-1];
+            uiLog([NSString stringWithFormat:@"✗ 内核 boot 失败：%@", reason ?: @"原因不明"],
+                  [UIColor systemRedColor]);
+            uiDone(-1);
             return;
         }
-        [self2 logLine:@"✓ 内核 boot 完成" color:XCDim()];
+        uiLog(@"✓ 内核 boot 完成", XCDim());
 
         // 工具链已经预装在 fakefs 里（构建这份 IPA 时就在 CI 装好了，照参考包 TheosLab 的做法：
         // 运行时不再 apk / 不再下载），这里只做一件事：把 clang 包装脚本放进 PATH 最前，
@@ -4899,11 +4927,12 @@ static NSString *const XCStateKey = @"XCPadUIState";
              "if [ -f Makefile ]; then echo '[B] --- Makefile 前 3 行 ---'; head -3 Makefile; fi\n"
              "echo '[B] --- 开始构建 ---'\n";
         NSString *cmd2 = [NSString stringWithFormat:@"%@%@%@", envLine, preflight, cmd];
-        [self2 logLine:@"✓ 工具链已预置（clang17 + ld64.lld + SDK + ldid），开始推工程文件" color:XCDim()];
+        uiLog(@"✓ 工具链已预置（clang17 + ld64.lld + SDK + ldid），开始推工程文件", XCDim());
         [runner buildProjectAt:root command:cmd2 log:^(NSString *line) {
-            [weakSelf handleOutputLine:line];
+            __strong typeof(weakSelf) me = weakSelf;
+            if (me) { [me handleOutputLine:line]; }
         } done:^(int status) {
-            [weakSelf finishBuild:status];
+            uiDone(status);
         }];
     });
 }
@@ -5212,6 +5241,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
 
 - (void)finishBuild:(int)status {
     self.building = NO;
+    [UIApplication sharedApplication].idleTimerDisabled = NO;
     if (status == 0) {
         [self logLine:@"✓ 构建成功" color:[UIColor systemGreenColor]];
         self.status.text = @"构建成功";
