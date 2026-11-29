@@ -112,9 +112,12 @@ jobs:
           done
           [ "$ok" = "1" ] || { echo "✗ 预置没跑到 PROVISION-OK"; tail -50 /tmp/provision.log; exit 1; }
           # 再干净启一次：sqlite 正常关闭会把 WAL 并回主库，之后删掉 -wal/-shm 才安全
+          # 校验单独写一份日志：之前和 provision.log 混在一起，前面阶段打的 SMOKE-PASS
+          # 会让校验的 SMOKE-FAIL 被判成通过（v0.39 就是这样把坏 ldid 放出去的）
+          rm -f /tmp/check.log
           perl -e 'alarm shift; exec @ARGV' 300 \
-            xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs check-provision 2>&1 | tee -a /tmp/provision.log
-          grep -q 'SMOKE-PASS' /tmp/provision.log || { echo "✗ 预置校验没过"; tail -30 /tmp/provision.log; exit 1; }
+            xcrun simctl spawn "$DEV" /tmp/ishsmoke /tmp/rootfs/fs check-provision 2>&1 | tee /tmp/check.log
+          grep -q 'SMOKE-PASS' /tmp/check.log || { echo "✗ 预置校验没过"; tail -40 /tmp/check.log; exit 1; }
           rm -f /tmp/rootfs/fs/meta.db-shm /tmp/rootfs/fs/meta.db-wal
           test -f /tmp/rootfs/fs/meta.db
           du -sh /tmp/rootfs/fs

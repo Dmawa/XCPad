@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.39-routeb-ldid";              // 认包用，别删
+static NSString *const XCVer      = @"v0.40-routeb-ldidok";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -446,7 +446,7 @@ static NSString *XCRouteBBuildSH(void) {
            "CLANG=/usr/lib/llvm17/bin/clang\n"
            "[ -x \"$CLANG\" ] || CLANG=$(command -v clang || echo clang)\n"
            "LDID=\n"
-           "for c in /opt/ldid /usr/local/bin/ldid /usr/bin/ldid ldid; do \"$c\" -v >/dev/null 2>&1 && LDID=\"$c\" && break; done\n"
+           "for c in /opt/ldid /usr/local/bin/ldid /usr/bin/ldid ldid; do \"$c\" 2>&1 | grep -q 'Link Identity' && LDID=\"$c\" && break; done\n"
            "[ -n \"$LDID\" ] || { echo '错误: ldid 不可用（/opt/ldid,/usr/local/bin/ldid,/usr/bin/ldid,PATH 都试过）'; exit 3; }\n"
            "echo \"== SDK  : $SDK\"\n"
            "echo \"== CLANG: $CLANG\"\n"

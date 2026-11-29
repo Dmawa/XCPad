@@ -723,7 +723,9 @@ int main(int argc, char **argv) {
             "  echo \"ldid magic(after)=$MAGIC size=$(wc -c < /tmp/ldid)\"; "
             "fi; "
             "cp -f /tmp/ldid /usr/local/bin/ldid; chmod 755 /usr/local/bin/ldid; "
-            "if /usr/local/bin/ldid -v >/dev/null 2>&1; then echo LDID-OK; else echo LDID-STILL-BROKEN; fi; "
+            /* 注意：Procursus ldid 的 -v 是「verbose 某个文件」，裸跑会非零退出，
+             * 所以自检要「无参数跑一次、看 banner」。 */
+            "if /usr/local/bin/ldid 2>&1 | grep -q 'Link Identity Editor'; then echo LDID-OK; else echo LDID-STILL-BROKEN; fi; "
             "printf '#!/bin/sh\\nexec /usr/lib/llvm17/bin/clang -fuse-ld=lld "
             "--ld-path=/usr/bin/ld64.lld \"$@\"\\n' > /opt/xcpad/bin/clang; "
             "chmod 755 /opt/xcpad/bin/clang; "
@@ -807,8 +809,8 @@ int main(int argc, char **argv) {
         int rc2 = run_script(inst,
             "ls -l /opt/.xcpad-ready /opt/xcpad/bin/clang /usr/local/bin/ldid; "
             "/opt/xcpad/bin/clang --version 2>&1 | head -2; "
-            "/usr/local/bin/ldid -v 2>&1 | head -2; "
-            "/usr/local/bin/ldid -v >/dev/null 2>&1 || { echo 'LDID-BROKEN-IN-IMAGE'; exit 9; }; "
+            "/usr/local/bin/ldid 2>&1 | head -3; "
+            "/usr/local/bin/ldid 2>&1 | grep -q 'Link Identity Editor' || { echo 'LDID-BROKEN-IN-IMAGE'; exit 9; }; "
             "ls -d /opt/sdk/*.sdk /opt/theos/makefiles "
             "/opt/theos/toolchain/linux/iphone/bin/clang 2>&1",
             "check", 180000);
