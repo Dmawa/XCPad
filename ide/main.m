@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.37-routeb-nohang";              // 认包用，别删
+static NSString *const XCVer      = @"v0.38-routeb-stamp";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -431,6 +431,41 @@ static NSString *XCBuiltinBuildSH(void) {
            "  echo '错误: 没有 python3 或 ipa.py，打不了包'; exit 1\n"
            "fi\n"
            "echo \"OK: $PWD/build/$NAME.ipa\"\n";
+}
+
+// 路线 B 专用内置构建脚本：不碰工程里那份来路不明的 xc_build.sh，
+// 直接用 guest 里预装好的 clang17 + ld64.lld + ldid + SDK 编一遍、签一下、打个 ipa。
+// 依赖的环境变量（SDK/THEOS/PATH）由调用方 export 好；cwd 必须是工程目录。
+static NSString *XCRouteBBuildSH(void) {
+    return @"#!/bin/sh\n"
+           "set -e\n"
+           "NAME=$(basename \"$PWD\")\n"
+           "SDK=${SDK:-/opt/sdk/iPhoneOS16.5.sdk}\n"
+           "[ -d \"$SDK\" ] || SDK=$(ls -d /opt/sdk/iPhoneOS*.sdk 2>/dev/null | head -1)\n"
+           "[ -d \"$SDK\" ] || { echo '错误: 找不到 iPhoneOS SDK'; exit 1; }\n"
+           "CLANG=/usr/lib/llvm17/bin/clang\n"
+           "[ -x \"$CLANG\" ] || CLANG=$(command -v clang || echo clang)\n"
+           "LDID=/opt/ldid\n"
+           "[ -x \"$LDID\" ] || LDID=/usr/bin/ldid\n"
+           "[ -x \"$LDID\" ] || LDID=$(command -v ldid || echo ldid)\n"
+           "echo \"== SDK  : $SDK\"\n"
+           "echo \"== CLANG: $CLANG\"\n"
+           "echo \"== LDID : $LDID\"\n"
+           "echo \"== 编译 $NAME（arm64 / iOS 16.0）\"\n"
+           "rm -rf build\n"
+           "mkdir -p \"build/Payload/$NAME.app\"\n"
+           "\"$CLANG\" -target arm64-apple-ios16.0 -isysroot \"$SDK\" -fobjc-arc -fblocks -O2 -I. \\\n"
+           "  $(ls *.m 2>/dev/null) -framework Foundation -framework UIKit \\\n"
+           "  -o \"build/Payload/$NAME.app/$NAME\"\n"
+           "[ -f Info.plist ] && cp Info.plist \"build/Payload/$NAME.app/Info.plist\"\n"
+           "printf 'APPL????' > \"build/Payload/$NAME.app/PkgInfo\"\n"
+           "chmod 755 \"build/Payload/$NAME.app/$NAME\"\n"
+           "if [ -f entitlements.plist ]; then \"$LDID\" -Sentitlements.plist \"build/Payload/$NAME.app/$NAME\"; else \"$LDID\" -S \"build/Payload/$NAME.app/$NAME\"; fi\n"
+           "echo '== 签名完成'\n"
+           "cd build\n"
+           "if command -v zip >/dev/null 2>&1; then zip -qry \"$NAME.ipa\" Payload; else echo '错误: guest 里没有 zip'; exit 1; fi\n"
+           "echo \"OK: $PWD/$NAME.ipa\"\n"
+           "ls -l \"$NAME.ipa\"\n";
 }
 
 // 插件（dylib）内置模板：界面里新建「插件」时用，模板目录没了也照样能建
@@ -4834,7 +4869,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
 
 // 路线 B 的入口：把工程推给 guest 的内核，边跑边把日志接到控制台。
 // 不碰 sh / 守护进程 / jbroot —— 这几样在未越狱设备上一样都没有。
-- (void)buildViaRouteB:(BOOL)installAfter root:(NSString *)root command:(NSString *)cmd {
+- (void)buildViaRouteB:(BOOL)installAfter root:(NSString *)root command:(NSString *)cmd builtin:(BOOL)useBuiltin {
     self.building = YES;
     self.pendingInstall = installAfter;
     [self setBuildStatus:@"构建中（路线 B · 设备内 Linux）…" color:[UIColor systemYellowColor]];
@@ -4926,7 +4961,14 @@ static NSString *const XCStateKey = @"XCPadUIState";
              "if [ -f xc_build.sh ]; then echo '[B] --- xc_build.sh 前 3 行 ---'; head -3 xc_build.sh; fi\n"
              "if [ -f Makefile ]; then echo '[B] --- Makefile 前 3 行 ---'; head -3 Makefile; fi\n"
              "echo '[B] --- 开始构建 ---'\n";
-        NSString *cmd2 = [NSString stringWithFormat:@"%@%@%@", envLine, preflight, cmd];
+        NSString *realCmd = cmd;
+        if (useBuiltin) {
+            // heredoc 用带引号的分隔符，脚本里的 $ 不会被提前展开
+            realCmd = [NSString stringWithFormat:
+                       @"cat > /tmp/xc_rb.sh <<'XCRBEOF'\n%@\nXCRBEOF\nsh /tmp/xc_rb.sh\n",
+                       XCRouteBBuildSH()];
+        }
+        NSString *cmd2 = [NSString stringWithFormat:@"%@%@%@", envLine, preflight, realCmd];
         uiLog(@"✓ 工具链已预置（clang17 + ld64.lld + SDK + ldid），开始推工程文件", XCDim());
         [runner buildProjectAt:root command:cmd2 log:^(NSString *line) {
             __strong typeof(weakSelf) me = weakSelf;
@@ -4949,13 +4991,16 @@ static NSString *const XCStateKey = @"XCPadUIState";
     BOOL hasMakefile = XCExists([root stringByAppendingPathComponent:@"Makefile"]);
 
     NSString *cmd = nil;
+    BOOL useBuiltinRB = NO;
     if (isRouteB) {
-        // 路线 B 优先走 Makefile：Theos 工程的 Makefile 是标准入口，
-        // 而 xc_build.sh 常常是别人项目里的半成品脚本（真机日志里它第 1 行就是裸命令 Theos）
+        // 路线 B：Theos 工程的 Makefile 是可靠入口；没有 Makefile 时**不用**工程自带的
+        // xc_build.sh（真机日志里它第 1 行就是裸命令 Theos，必然在编译前就死），
+        // 改用 App 内置的路线 B 构建脚本。
         if (hasMakefile) {
             cmd = @"make package FINALPACKAGE=1 2>&1";
-        } else if (hasScript) {
-            cmd = @"sh ./xc_build.sh 2>&1";
+        } else {
+            useBuiltinRB = YES;
+            cmd = @"(内置路线 B 构建脚本)";
         }
     } else {
         if (hasScript) {
@@ -4967,8 +5012,8 @@ static NSString *const XCStateKey = @"XCPadUIState";
     if (!cmd) { [self flash:@"项目里没有 xc_build.sh 或 Makefile"]; return; }
 
     // 路线 B：不走 sh、不走守护进程，直接在 App 进程里的 iSH 内核里编（未越狱设备也能用）
-    if ([self.routeChoice isEqualToString:@"b"]) {
-        [self buildViaRouteB:installAfter root:root command:cmd];
+    if (isRouteB) {
+        [self buildViaRouteB:installAfter root:root command:cmd builtin:useBuiltinRB];
         return;
     }
 

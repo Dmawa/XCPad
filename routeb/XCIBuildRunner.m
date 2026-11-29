@@ -48,10 +48,38 @@ static const unsigned long long kMaxTotalBytes = 24ull * 1024 * 1024;  // 一次
         if (reason) *reason = @"容器根目录是空的";
         return nil;
     }
+    NSFileManager *fm0 = [NSFileManager defaultManager];
     NSString *dst = [containerRoot stringByAppendingPathComponent:@"routeb/fs"];
     NSString *meta = [dst stringByAppendingPathComponent:@"meta.db"];
-    if ([[NSFileManager defaultManager] fileExistsAtPath:meta]) {
-        return dst;
+    NSString *stampPath = [containerRoot stringByAppendingPathComponent:@"routeb/rootfs.stamp"];
+
+    // 版本戳：同名 routeb/fs 可能是旧版本 IPA 解出来的（缺 /opt/theos、缺 clang、缺 SDK），
+    // 只看 meta.db 在不在会误判成「已就绪」，然后 boot 起来一个空壳 Linux —— 
+    // 真机日志里 make/clang/ldid 全 not found 就是这么来的。
+    NSString *tarballPath = [bundleRoot stringByAppendingPathComponent:@"routeb/fs.tar"];
+    NSString *wantTag = nil;
+    if ([fm0 fileExistsAtPath:tarballPath]) {
+        NSDictionary *ta = [fm0 attributesOfItemAtPath:tarballPath error:NULL];
+        NSDate *mt = ta[NSFileModificationDate];
+        wantTag = [NSString stringWithFormat:@"%llu-%lld",
+                   (unsigned long long)[ta fileSize], (long long)[mt timeIntervalSince1970]];
+    } else {
+        NSString *srcDir = [bundleRoot stringByAppendingPathComponent:@"routeb/fs"];
+        NSDictionary *sa = [fm0 attributesOfItemAtPath:
+                            [srcDir stringByAppendingPathComponent:@"meta.db"] error:NULL];
+        wantTag = [NSString stringWithFormat:@"dir-%llu", (unsigned long long)[sa fileSize]];
+    }
+    NSString *haveTag = [NSString stringWithContentsOfFile:stampPath
+                                                 encoding:NSUTF8StringEncoding error:NULL];
+    haveTag = [haveTag stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+
+    if ([fm0 fileExistsAtPath:meta] && wantTag && [wantTag isEqualToString:haveTag]) {
+        return dst;   // 同一个包内 rootfs 已经解过，直接复用
+    }
+    if ([fm0 fileExistsAtPath:meta]) {
+        report(@"发现旧版本解出来的 rootfs（版本戳不匹配），先清掉重解…");
+        [fm0 removeItemAtPath:dst error:NULL];
+        [fm0 removeItemAtPath:stampPath error:NULL];
     }
 
     // 包里放的是 routeb/fs.tar（单个数据文件）。为什么不用目录：
@@ -94,7 +122,8 @@ static const unsigned long long kMaxTotalBytes = 24ull * 1024 * 1024;  // 一次
             return nil;
         }
         [fm removeItemAtPath:stage error:NULL];
-        report([NSString stringWithFormat:@"rootfs 就绪：%@", dst]);
+        [wantTag writeToFile:stampPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        report([NSString stringWithFormat:@"rootfs 就绪：%@（版本戳 %@）", dst, wantTag]);
         return dst;
     }
 
@@ -115,6 +144,7 @@ static const unsigned long long kMaxTotalBytes = 24ull * 1024 * 1024;  // 一次
         if (reason) *reason = [NSString stringWithFormat:@"拷 rootfs 失败：%@", err.localizedDescription];
         return nil;
     }
+    [wantTag writeToFile:stampPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     if (reason) *reason = nil;
     return dst;
 }
