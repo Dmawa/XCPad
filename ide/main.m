@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.47-listtap";              // 认包用，别删
+static NSString *const XCVer      = @"v0.48-filemenu";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -3515,6 +3515,12 @@ static void XCAddRecent(NSString *dir) {
     listTwo.numberOfTapsRequired = 2;
     [self.list addGestureRecognizer:listTwo];
 
+    // 长按：文件信息 / 删除（和欢迎页长按删除同一套肌肉记忆）
+    UILongPressGestureRecognizer *listLong =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onListLongPress:)];
+    listLong.minimumPressDuration = 0.6;
+    [self.list addGestureRecognizer:listLong];
+
     UIRefreshControl *refresh = [[UIRefreshControl alloc] init];
     [refresh addTarget:self action:@selector(onPullRefresh) forControlEvents:UIControlEventValueChanged];
     self.list.refreshControl = refresh;
@@ -4412,6 +4418,94 @@ static void XCAddRecent(NSString *dir) {
     [self openRowAtIndexPath:ip];
 }
 
+- (void)onListLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    CGPoint pt = [g locationInView:self.list];
+    NSIndexPath *ip = [self.list indexPathForRowAtPoint:pt];
+    if (!ip) return;
+    if ((NSUInteger)ip.row >= self.rows.count) return;
+    NSString *name = self.rows[(NSUInteger)ip.row];
+    if ([self isHintRow:name] || [name isEqualToString:@".."]) return;
+
+    UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [fb impactOccurred];
+
+    NSString *path = nil;
+    if (self.navTab == 2) {
+        if ((NSUInteger)ip.row < self.rowPaths.count) path = self.rowPaths[(NSUInteger)ip.row];
+    } else {
+        NSString *bare = [name hasSuffix:@"/"]
+            ? [name substringToIndex:name.length - 1] : name;
+        path = [self.listDir stringByAppendingPathComponent:bare];
+    }
+    if (!path.length) return;
+    [self showActionsForPath:path];
+}
+
+- (void)showActionsForPath:(NSString *)path {
+    BOOL isDir = XCIsDir(path);
+    __weak typeof(self) weakSelf = self;
+    XCShowSheet(self, [path lastPathComponent],
+                isDir ? @"目录" : @"文件",
+                @[ @"文件信息", @"删除", @"取消" ], nil, nil, nil, ^(NSInteger i) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        if (i == 0) {
+            [s showFileInfoAtPath:path];
+        } else if (i == 1) {
+            [s confirmDeletePath:path];
+        }
+    }, nil);
+}
+
+- (void)showFileInfoAtPath:(NSString *)path {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *a = [fm attributesOfItemAtPath:path error:NULL];
+    BOOL isDir = XCIsDir(path);
+    unsigned long long sz = [a[NSFileSize] unsignedLongLongValue];
+    NSDate *mt = a[NSFileModificationDate] ?: [NSDate dateWithTimeIntervalSince1970:0];
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    NSUInteger n = isDir ? XCList(path).count : 0;
+    NSString *msg = [NSString stringWithFormat:
+        @"类型：%@
+大小：%.1f KB（%llu 字节）%@
+修改：%@
+
+%@",
+        isDir ? @"目录" : @"文件",
+        (double)sz / 1024.0, sz,
+        isDir ? [NSString stringWithFormat:@"
+条目：%lu 个", (unsigned long)n] : @"",
+        [df stringFromDate:mt], path];
+    [self alertTitle:[path lastPathComponent] message:msg];
+}
+
+- (void)confirmDeletePath:(NSString *)path {
+    BOOL isDir = XCIsDir(path);
+    NSString *name = [path lastPathComponent];
+    __weak typeof(self) weakSelf = self;
+    XCShowSheet(self, [NSString stringWithFormat:@"删除%@「%@」？", isDir ? @"目录" : @"文件", name],
+                [NSString stringWithFormat:@"删掉就没了，不能撤销：
+%@", path],
+                @[ @"删除", @"取消" ], nil, nil, nil, ^(NSInteger i) {
+        if (i != 0) return;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        NSError *err = nil;
+        if (![[NSFileManager defaultManager] removeItemAtPath:path error:&err]) {
+            [s alertTitle:@"删除失败" message:err.localizedDescription ?: @"未知原因"];
+            return;
+        }
+        if ([s.projectRoot isEqualToString:path]) {
+            s.projectRoot = nil;
+            s.listDir = XCRootDir;
+        }
+        [s reloadList];
+        [s flash:[NSString stringWithFormat:@"已删除 %@", name]];
+    }, nil);
+}
+
 - (void)openRowAtIndexPath:(NSIndexPath *)indexPath {
     NSString *name = self.rows[(NSUInteger)indexPath.row];
     if ([self isHintRow:name]) return;
@@ -5006,22 +5100,47 @@ static NSString *const XCStateKey = @"XCPadUIState";
 - (void)loadProducts {
     NSString *root = self.projectRoot;
     NSMutableArray<NSDictionary *> *hits = [NSMutableArray array];
-    if (root) {
-        NSArray<NSString *> *dirs = @[ [root stringByAppendingPathComponent:@"build"],
-                                       [root stringByAppendingPathComponent:@"packages"],
-                                       root ];
-        for (NSString *d in dirs) {
-            for (NSString *nm in XCList(d)) {
-                if ([nm hasPrefix:@"."]) continue;
-                BOOL ok = [nm hasSuffix:@".ipa"] || [nm hasSuffix:@".deb"] ||
-                          [nm hasSuffix:@".dylib"] || [nm hasSuffix:@".app"];
-                if (!ok) continue;
-                NSString *full = [d stringByAppendingPathComponent:nm];
-                NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:full error:NULL];
-                NSDate *date = a[NSFileModificationDate] ?: [NSDate dateWithTimeIntervalSince1970:0];
-                unsigned long long sz = [a[NSFileSize] unsignedLongLongValue];
-                [hits addObject:@{@"path" : full, @"name" : nm, @"date" : date, @"size" : @(sz)}];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+
+    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
+    if (root.length) {
+        [dirs addObject:[root stringByAppendingPathComponent:@"build"]];
+        [dirs addObject:[root stringByAppendingPathComponent:@"packages"]];
+        [dirs addObject:root];
+    }
+    // 所有工程的 build/ 都列（路线 B 的产物会回写到宿主这里）
+    [dirs addObject:[XCRootDir stringByAppendingPathComponent:@"Builds"]];
+    for (NSString *nm in XCList(XCRootDir)) {
+        if ([nm hasPrefix:@"."]) continue;
+        NSString *p = [XCRootDir stringByAppendingPathComponent:nm];
+        if (!XCIsDir(p)) continue;
+        [dirs addObject:[p stringByAppendingPathComponent:@"build"]];
+        [dirs addObject:p];
+    }
+
+    for (NSString *d in dirs) {
+        for (NSString *nm in XCList(d)) {
+            if ([nm hasPrefix:@"."]) continue;
+            BOOL ok = [nm hasSuffix:@".ipa"] || [nm hasSuffix:@".deb"] ||
+                      [nm hasSuffix:@".dylib"] || [nm hasSuffix:@".app"];
+            if (!ok) continue;
+            NSString *full = [d stringByAppendingPathComponent:nm];
+            if ([seen containsObject:full]) continue;
+            [seen addObject:full];
+            NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:full error:NULL];
+            NSDate *date = a[NSFileModificationDate] ?: [NSDate dateWithTimeIntervalSince1970:0];
+            unsigned long long sz = [a[NSFileSize] unsignedLongLongValue];
+            // 不在当前工程里的，名字前面带上是哪个工程，免得一堆同名 ipa
+            NSString *shown = nm;
+            if (![full hasPrefix:(root.length ? root : @"///")]) {
+                NSString *proj = [[full stringByDeletingLastPathComponent] lastPathComponent];
+                if ([proj isEqualToString:@"build"]) {
+                    proj = [[[full stringByDeletingLastPathComponent] stringByDeletingLastPathComponent] lastPathComponent];
+                }
+                if ([proj isEqualToString:@"Builds"]) proj = nil;
+                if (proj.length) shown = [NSString stringWithFormat:@"%@/%@", proj, nm];
             }
+            [hits addObject:@{@"path" : full, @"name" : shown, @"date" : date, @"size" : @(sz)}];
         }
     }
     [hits sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
