@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.38-routeb-stamp";              // 认包用，别删
+static NSString *const XCVer      = @"v0.39-routeb-ldid";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -445,12 +445,18 @@ static NSString *XCRouteBBuildSH(void) {
            "[ -d \"$SDK\" ] || { echo '错误: 找不到 iPhoneOS SDK'; exit 1; }\n"
            "CLANG=/usr/lib/llvm17/bin/clang\n"
            "[ -x \"$CLANG\" ] || CLANG=$(command -v clang || echo clang)\n"
-           "LDID=/opt/ldid\n"
-           "[ -x \"$LDID\" ] || LDID=/usr/bin/ldid\n"
-           "[ -x \"$LDID\" ] || LDID=$(command -v ldid || echo ldid)\n"
+           "LDID=\n"
+           "for c in /opt/ldid /usr/local/bin/ldid /usr/bin/ldid ldid; do \"$c\" -v >/dev/null 2>&1 && LDID=\"$c\" && break; done\n"
+           "[ -n \"$LDID\" ] || { echo '错误: ldid 不可用（/opt/ldid,/usr/local/bin/ldid,/usr/bin/ldid,PATH 都试过）'; exit 3; }\n"
            "echo \"== SDK  : $SDK\"\n"
            "echo \"== CLANG: $CLANG\"\n"
            "echo \"== LDID : $LDID\"\n"
+           "if ! grep -q '#import' main.m 2>/dev/null; then\n"
+           "  echo '错误: main.m 看起来是坏的（里面没有 #import），像是文件被截断过'\n"
+           "  echo '---- main.m 前 5 行 ----'; head -5 main.m\n"
+           "  echo '---- 各文件大小 ----'; wc -c *.m *.plist 2>/dev/null\n"
+           "  exit 4\n"
+           "fi\n"
            "echo \"== 编译 $NAME（arm64 / iOS 16.0）\"\n"
            "rm -rf build\n"
            "mkdir -p \"build/Payload/$NAME.app\"\n"
@@ -4958,6 +4964,10 @@ static NSString *const XCStateKey = @"XCPadUIState";
              "printf 'ldid: '; ldid -v 2>&1 | head -1\n"
              "echo '[B] --- 工程目录 ---'\n"
              "ls -la 2>&1 | head -20\n"
+             "echo '[B] --- 源文件大小 ---'\n"
+             "wc -c *.m *.plist 2>/dev/null\n"
+             "echo '[B] --- main.m 前 3 行 ---'\n"
+             "head -3 main.m 2>/dev/null\n"
              "if [ -f xc_build.sh ]; then echo '[B] --- xc_build.sh 前 3 行 ---'; head -3 xc_build.sh; fi\n"
              "if [ -f Makefile ]; then echo '[B] --- Makefile 前 3 行 ---'; head -3 Makefile; fi\n"
              "echo '[B] --- 开始构建 ---'\n";

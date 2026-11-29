@@ -709,7 +709,21 @@ int main(int argc, char **argv) {
             "mkdir -p /opt/sdk /opt/xcpad/bin /usr/local/bin; "
             "tar -xJf /tmp/sdk.tar.xz -C /opt/sdk; "
             "ls -d /opt/sdk/*.sdk; "
+            /* ldid 是二进制，宿主推过来有可能坏（这次就推成了前导全零）。
+             * 先验 ELF 魔数，不对就在 guest 里自己下一份——apk 的 TLS 是好的。 */
+            "MAGIC=$(head -c 4 /tmp/ldid 2>/dev/null | od -An -tx1 | tr -d ' \\n'); "
+            "echo \"ldid magic=$MAGIC size=$(wc -c < /tmp/ldid)\"; "
+            "if [ \"$MAGIC\" != \"7f454c46\" ]; then "
+            "  echo 'LDID-BAD-PUSH，改用 guest 内下载'; "
+            "  apk add --no-cache curl >/dev/null 2>&1 || true; "
+            "  curl -fsSL -o /tmp/ldid "
+            "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_aarch64 "
+            "|| echo 'LDID-DOWNLOAD-FAIL'; "
+            "  MAGIC=$(head -c 4 /tmp/ldid 2>/dev/null | od -An -tx1 | tr -d ' \\n'); "
+            "  echo \"ldid magic(after)=$MAGIC size=$(wc -c < /tmp/ldid)\"; "
+            "fi; "
             "cp -f /tmp/ldid /usr/local/bin/ldid; chmod 755 /usr/local/bin/ldid; "
+            "if /usr/local/bin/ldid -v >/dev/null 2>&1; then echo LDID-OK; else echo LDID-STILL-BROKEN; fi; "
             "printf '#!/bin/sh\\nexec /usr/lib/llvm17/bin/clang -fuse-ld=lld "
             "--ld-path=/usr/bin/ld64.lld \"$@\"\\n' > /opt/xcpad/bin/clang; "
             "chmod 755 /opt/xcpad/bin/clang; "
@@ -793,6 +807,8 @@ int main(int argc, char **argv) {
         int rc2 = run_script(inst,
             "ls -l /opt/.xcpad-ready /opt/xcpad/bin/clang /usr/local/bin/ldid; "
             "/opt/xcpad/bin/clang --version 2>&1 | head -2; "
+            "/usr/local/bin/ldid -v 2>&1 | head -2; "
+            "/usr/local/bin/ldid -v >/dev/null 2>&1 || { echo 'LDID-BROKEN-IN-IMAGE'; exit 9; }; "
             "ls -d /opt/sdk/*.sdk /opt/theos/makefiles "
             "/opt/theos/toolchain/linux/iphone/bin/clang 2>&1",
             "check", 180000);
