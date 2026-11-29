@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.35-routeb-sdkaliases";              // 认包用，别删
+static NSString *const XCVer      = @"v0.36-routeb-make";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -4876,10 +4876,29 @@ static NSString *const XCStateKey = @"XCPadUIState";
         // 工具链已经预装在 fakefs 里（构建这份 IPA 时就在 CI 装好了，照参考包 TheosLab 的做法：
         // 运行时不再 apk / 不再下载），这里只做一件事：把 clang 包装脚本放进 PATH 最前，
         // 并把 SDK 路径交给项目脚本——项目模板一行都不用改。
-        NSString *envPrefix =
-            @"PATH=/opt/xcpad/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "
-             "SDK=/opt/sdk/iPhoneOS16.5.sdk THEOS=/opt/theos ";
-        NSString *cmd2 = [envPrefix stringByAppendingString:cmd];
+        // 用 export 而不是前缀赋值：自证那几行也要看得见这些变量
+        NSString *envLine =
+            @"export PATH=/opt/xcpad/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
+             "export SDK=/opt/sdk/iPhoneOS16.5.sdk\n"
+             "export THEOS=/opt/theos\n"
+             "export ARCHS=arm64\n"
+             "export TARGET=iphone:clang:16.5:16.0\n"
+             "export HOME=/root\n";
+        // 构建前自证：环境、工具、工程脚本长什么样——真机上一眼看出死在谁身上
+        NSString *preflight =
+            @"echo '[B] --- 环境 ---'\n"
+             "echo \"PATH=$PATH\"\n"
+             "echo \"THEOS=$THEOS\"\n"
+             "echo \"SDK=$SDK\"\n"
+             "printf 'make: '; make --version 2>&1 | head -1\n"
+             "printf 'clang: '; /usr/lib/llvm17/bin/clang --version 2>&1 | head -1\n"
+             "printf 'ldid: '; ldid -v 2>&1 | head -1\n"
+             "echo '[B] --- 工程目录 ---'\n"
+             "ls -la 2>&1 | head -20\n"
+             "if [ -f xc_build.sh ]; then echo '[B] --- xc_build.sh 前 3 行 ---'; head -3 xc_build.sh; fi\n"
+             "if [ -f Makefile ]; then echo '[B] --- Makefile 前 3 行 ---'; head -3 Makefile; fi\n"
+             "echo '[B] --- 开始构建 ---'\n";
+        NSString *cmd2 = [NSString stringWithFormat:@"%@%@%@", envLine, preflight, cmd];
         [self2 logLine:@"✓ 工具链已预置（clang17 + ld64.lld + SDK + ldid），开始推工程文件" color:XCDim()];
         [runner buildProjectAt:root command:cmd2 log:^(NSString *line) {
             [weakSelf handleOutputLine:line];
@@ -4896,11 +4915,25 @@ static NSString *const XCStateKey = @"XCPadUIState";
     NSString *root = self.projectRoot;
     if (!root || !XCIsDir(root)) { [self flash:@"先打开一个项目文件"]; return; }
 
+    BOOL isRouteB = [self.routeChoice isEqualToString:@"b"];
+    BOOL hasScript   = XCExists([root stringByAppendingPathComponent:@"xc_build.sh"]);
+    BOOL hasMakefile = XCExists([root stringByAppendingPathComponent:@"Makefile"]);
+
     NSString *cmd = nil;
-    if (XCExists([root stringByAppendingPathComponent:@"xc_build.sh"])) {
-        cmd = @"sh ./xc_build.sh";
-    } else if (XCExists([root stringByAppendingPathComponent:@"Makefile"])) {
-        cmd = @"make package FINALPACKAGE=1 2>&1";
+    if (isRouteB) {
+        // 路线 B 优先走 Makefile：Theos 工程的 Makefile 是标准入口，
+        // 而 xc_build.sh 常常是别人项目里的半成品脚本（真机日志里它第 1 行就是裸命令 Theos）
+        if (hasMakefile) {
+            cmd = @"make package FINALPACKAGE=1 2>&1";
+        } else if (hasScript) {
+            cmd = @"sh ./xc_build.sh 2>&1";
+        }
+    } else {
+        if (hasScript) {
+            cmd = @"sh ./xc_build.sh";
+        } else if (hasMakefile) {
+            cmd = @"make package FINALPACKAGE=1 2>&1";
+        }
     }
     if (!cmd) { [self flash:@"项目里没有 xc_build.sh 或 Makefile"]; return; }
 
