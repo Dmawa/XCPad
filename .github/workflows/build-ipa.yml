@@ -215,7 +215,7 @@ jobs:
           test -f "$APP/tools/ipa.py"               || { echo "✗ ipa.py 没进包"; exit 1; }
           du -sh "$APP/templates" "$APP/tools"
 
-      - name: 组装两份 .app —— root（能自己编译）/ sandbox（兜底）
+      - name: 组装 .app —— 只出 sandbox 版（用户要求不再出 root 版）
         run: |
           set -euxo pipefail
           SRC=build/XCPad.app
@@ -225,30 +225,17 @@ jobs:
           chmod 755 "$SRC/XCPad"
           chmod 644 "$SRC/Info.plist" "$SRC/PkgInfo"
 
-          for flavor in root sandbox; do
-            rm -rf "build/$flavor"
-            mkdir -p "build/$flavor"
-            ditto "$SRC" "build/$flavor/XCPad.app"
-            chmod 755 "build/$flavor/XCPad.app/XCPad"
-            # nested dylib must be signed before the bundle itself
-            codesign -f -s - --timestamp=none "build/$flavor/XCPad.app/xcload.dylib"
-          done
+          rm -rf build/sandbox
+          mkdir -p build/sandbox
+          ditto "$SRC" "build/sandbox/XCPad.app"
+          chmod 755 "build/sandbox/XCPad.app/XCPad"
+          # nested dylib must be signed before the bundle itself
+          codesign -f -s - --timestamp=none "build/sandbox/XCPad.app/xcload.dylib"
 
-          # root：platform-application + no-sandbox + no-container，
-          #       TrollStore 会用 ldid 保留这套（装上去就能 exec / 看见 /var/jb）
-          codesign -f -s - --timestamp=none \
-                   --entitlements ide/entitlements-jb.plist \
-                   build/root/XCPad.app
-          # sandbox：app-sandbox，装 TrollStore 一定能起，但编译要走 xcpd
+          # sandbox：app-sandbox，TrollStore 装上去一定能起；路线 B 是纯用户态，不需要越狱权限
           codesign -f -s - --timestamp=none \
                    --entitlements ide/entitlements-trollstore.plist \
                    build/sandbox/XCPad.app
-
-          echo "---- root entitlements ----"
-          ROOT_ENT="$(codesign -d --entitlements :- build/root/XCPad.app 2>/dev/null || true)"
-          echo "$ROOT_ENT" | head -40
-          echo "$ROOT_ENT" | grep -q 'no-sandbox'            || { echo "✗ root 版没带上 no-sandbox"; exit 1; }
-          echo "$ROOT_ENT" | grep -q 'platform-application'  || { echo "✗ root 版没带上 platform-application"; exit 1; }
 
           echo "---- sandbox entitlements ----"
           SB_ENT="$(codesign -d --entitlements :- build/sandbox/XCPad.app 2>/dev/null || true)"
@@ -257,12 +244,12 @@ jobs:
           if echo "$SB_ENT" | grep -q 'no-sandbox'; then
             echo "✗ sandbox 版混进了 no-sandbox，TrollStore 装上去会起不来"; exit 1
           fi
-          echo "✓ 两份 entitlements 各自正确、且互不相同"
+          echo "✓ sandbox entitlements 正确"
 
-      - name: 打两个 IPA（XCPad-root / XCPad-sandbox）
+      - name: 打 IPA（只有 XCPad-sandbox）
         run: |
           set -euxo pipefail
-          for flavor in root sandbox; do
+          for flavor in sandbox; do
             rm -rf "stage-$flavor"
             mkdir -p "stage-$flavor/Payload"
             cp -R "build/$flavor/XCPad.app" "stage-$flavor/Payload/"
@@ -285,14 +272,13 @@ jobs:
             echo "SHA256 $flavor: $(shasum -a 256 "$IPA" | awk '{print $1}')"
             ls -lh "$IPA"
           done
-          echo "✓ 两个 IPA 结构都 OK"
+          echo "✓ IPA 结构 OK"
 
       - name: 上传 IPA（只发 IPA，不发 deb：不往用户环境里装包）
         uses: actions/upload-artifact@v4
         with:
           name: XCPad-ipa
           path: |
-            XCPad-root.ipa
             XCPad-sandbox.ipa
           if-no-files-found: error
           retention-days: 30
