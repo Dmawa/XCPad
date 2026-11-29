@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.42-tap-select";              // 认包用，别删
+static NSString *const XCVer      = @"v0.43-cgcompat";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -457,6 +457,7 @@ static NSString *XCRouteBBuildSH(void) {
            "echo \"== SDK  : $SDK\"\n"
            "echo \"== CLANG: $CLANG\"\n"
            "echo \"== LDID : $LDID\"\n"
+           "echo \"== PACK : zip=$(command -v zip || echo none) python3=$(command -v python3 || echo none)\"\n"
            "if ! grep -q '#import' main.m 2>/dev/null; then\n"
            "  echo '错误: main.m 看起来是坏的（里面没有 #import），像是文件被截断过'\n"
            "  echo '---- main.m 前 5 行 ----'; head -5 main.m\n"
@@ -464,10 +465,20 @@ static NSString *XCRouteBBuildSH(void) {
            "  exit 4\n"
            "fi\n"
            "echo \"== 编译 $NAME（arm64 / iOS 16.0）\"\n"
+           "COMPAT=/tmp/xcpad_compat_$$.c\n"
+           "cat > \"$COMPAT\" <<'XCEOF'\n"
+           "#include <CoreGraphics/CoreGraphics.h>\n"
+           "/* stub SDK 的 .tbd 里没有这几个 extern 常量，用 weak 兜住；\n"
+           "   真 SDK 有强定义时以强定义为准，不会重复符号。 */\n"
+           "const CGRect CGRectZero __attribute__((weak)) = {{0, 0}, {0, 0}};\n"
+           "const CGPoint CGPointZero __attribute__((weak)) = {0, 0};\n"
+           "const CGSize CGSizeZero __attribute__((weak)) = {0, 0};\n"
+           "const CGAffineTransform CGAffineTransformIdentity __attribute__((weak)) = {1, 0, 0, 1, 0, 0};\n"
+           "XCEOF\n"
            "rm -rf build\n"
            "mkdir -p \"build/Payload/$NAME.app\"\n"
            "\"$CLANG\" $LINKFLAGS -target arm64-apple-ios16.0 -isysroot \"$SDK\" -fobjc-arc -fblocks -O2 -I. \\\n"
-           "  $(ls *.m 2>/dev/null) -framework Foundation -framework UIKit \\\n"
+           "  $(ls *.m 2>/dev/null) \"$COMPAT\" -framework Foundation -framework UIKit \\\n"
            "  -o \"build/Payload/$NAME.app/$NAME\"\n"
            "[ -f Info.plist ] && cp Info.plist \"build/Payload/$NAME.app/Info.plist\"\n"
            "printf 'APPL????' > \"build/Payload/$NAME.app/PkgInfo\"\n"
@@ -475,7 +486,22 @@ static NSString *XCRouteBBuildSH(void) {
            "if [ -f entitlements.plist ]; then \"$LDID\" -Sentitlements.plist \"build/Payload/$NAME.app/$NAME\"; else \"$LDID\" -S \"build/Payload/$NAME.app/$NAME\"; fi\n"
            "echo '== 签名完成'\n"
            "cd build\n"
-           "if command -v zip >/dev/null 2>&1; then zip -qry \"$NAME.ipa\" Payload; else echo '错误: guest 里没有 zip'; exit 1; fi\n"
+           "rm -f \"$NAME.ipa\"\n"
+           "if command -v zip >/dev/null 2>&1; then\n"
+           "  zip -qry \"$NAME.ipa\" Payload\n"
+           "elif command -v python3 >/dev/null 2>&1; then\n"
+           "  python3 - \"$NAME.ipa\" <<'PYEOF'\n"
+           "import os, sys, zipfile\n"
+           "z = zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED)\n"
+           "for root, _, files in os.walk('Payload'):\n"
+           "    for f in files:\n"
+           "        p = os.path.join(root, f)\n"
+           "        z.write(p, p)\n"
+           "z.close()\n"
+           "PYEOF\n"
+           "else\n"
+           "  echo '错误: guest 里既没有 zip 也没有 python3，打不了 ipa'; exit 1\n"
+           "fi\n"
            "echo \"OK: $PWD/$NAME.ipa\"\n"
            "ls -l \"$NAME.ipa\"\n";
 }

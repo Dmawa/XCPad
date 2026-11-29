@@ -15,7 +15,7 @@
     self.view.backgroundColor = [UIColor systemBackgroundColor];
     self.title = @"__APPNAME__";
 
-    UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     label.text = @"__APPNAME__\n跑在 iPad 上的 hello";
     label.numberOfLines = 0;
     label.textAlignment = NSTextAlignmentCenter;
