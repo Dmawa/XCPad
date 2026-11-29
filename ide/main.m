@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.44-tap-anim";              // 认包用，别删
+static NSString *const XCVer      = @"v0.45-snappy";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -2981,7 +2981,8 @@ static void XCAddRecent(NSString *dir) {
         UITapGestureRecognizer *two = [[UITapGestureRecognizer alloc] initWithTarget:self
                                                                             action:@selector(onRowDoubleTap:)];
         two.numberOfTapsRequired = 2;
-        [one requireGestureRecognizerToFail:two];   // 双击时别再触发一次单击
+        // 不能 one requireGestureRecognizerToFail:two —— 那样单击要等双击窗口（约 0.3s）
+        // 过去才响应，手感就是「点了没反应」。宁可双击时多触发一次选中（无副作用）。
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
                                                                                         action:@selector(onRowLongPress:)];
         lp.minimumPressDuration = 0.6;
@@ -3043,10 +3044,10 @@ static void XCAddRecent(NSString *dir) {
 
 // 按一下先缩一点再回弹，触屏上这就是「我收到了」的反馈
 - (void)pulseView:(UIView *)v {
-    [UIView animateWithDuration:0.09 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
+    [UIView animateWithDuration:0.06 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
                      animations:^{ v.transform = XCScaleT(0.985); }
                      completion:^(BOOL ok) {
-        [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
+        [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
                          animations:^{ v.transform = XCIdentityT(); }
                          completion:nil];
     }];
@@ -5079,6 +5080,45 @@ static NSString *const XCStateKey = @"XCPadUIState";
 
 // 路线 B 的入口：把工程推给 guest 的内核，边跑边把日志接到控制台。
 // 不碰 sh / 守护进程 / jbroot —— 这几样在未越狱设备上一样都没有。
+// 构建日志一行一行往 UIKit 里塞会拖慢主线程（模拟器本身在吃 CPU），
+// 这里攒 0.1 秒批量刷一次：输入响应的优先级高于日志的实时性。
+static NSMutableArray<NSString *> *gBuildLogBuf = nil;
+static NSTimer *gBuildLogTimer = nil;
+
+- (void)enqueueBuildLine:(NSString *)line {
+    if (!line) return;
+    if (!gBuildLogBuf) {
+        gBuildLogBuf = [NSMutableArray array];
+    }
+    [gBuildLogBuf addObject:line];
+    if (gBuildLogTimer) return;
+    __weak typeof(self) weakSelf = self;
+    gBuildLogTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) {
+            [t invalidate];
+            gBuildLogTimer = nil;
+            return;
+        }
+        [s flushBuildLogLines];
+    }];
+}
+
+- (void)flushBuildLogLines {
+    if (gBuildLogBuf.count == 0) {
+        if (gBuildLogTimer) {
+            [gBuildLogTimer invalidate];
+            gBuildLogTimer = nil;
+        }
+        return;
+    }
+    NSArray<NSString *> *batch = [gBuildLogBuf copy];
+    [gBuildLogBuf removeAllObjects];
+    for (NSString *l in batch) {
+        [self handleOutputLine:l];
+    }
+}
+
 - (void)buildViaRouteB:(BOOL)installAfter root:(NSString *)root command:(NSString *)cmd builtin:(BOOL)useBuiltin {
     self.building = YES;
     self.pendingInstall = installAfter;
@@ -5165,7 +5205,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
              "echo \"SDK=$SDK\"\n"
              "printf 'make: '; make --version 2>&1 | head -1\n"
              "printf 'clang: '; /usr/lib/llvm17/bin/clang --version 2>&1 | head -1\n"
-             "printf 'ldid: '; ldid -v 2>&1 | head -1\n"
+             "printf 'ldid: '; ldid 2>&1 | head -1\n"
              "echo '[B] --- 工程目录 ---'\n"
              "ls -la 2>&1 | head -20\n"
              "echo '[B] --- 源文件大小 ---'\n"
@@ -5186,7 +5226,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
         uiLog(@"✓ 工具链已预置（clang17 + ld64.lld + SDK + ldid），开始推工程文件", XCDim());
         [runner buildProjectAt:root command:cmd2 log:^(NSString *line) {
             __strong typeof(weakSelf) me = weakSelf;
-            if (me) { [me handleOutputLine:line]; }
+            if (me) { [me enqueueBuildLine:line]; }
         } done:^(int status) {
             uiDone(status);
         }];
@@ -5499,6 +5539,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
 }
 
 - (void)finishBuild:(int)status {
+    [self flushBuildLogLines];
     self.building = NO;
     [UIApplication sharedApplication].idleTimerDisabled = NO;
     if (status == 0) {
