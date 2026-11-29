@@ -482,9 +482,9 @@ static NSString *XCIQuote(NSString *s) {
         [script appendFormat:@"echo '[B] 内嵌文件 %lu 个 / %lu B（跳过 %lu 个大文件）'\n",
               (unsigned long)writtenFiles, (unsigned long)embeddedBytes, (unsigned long)skippedFiles];
         [script appendString:@"echo '[B] 文件长度校验通过'\n"];
+        [script appendFormat:@"cd %@ || exit 127\n", XCIQuote(guestProj)];
         [script appendString:@"echo '[B] main.m 头两行：'\n"];
         [script appendString:@"head -2 main.m 2>/dev/null || true\n"];
-        [script appendFormat:@"cd %@ || exit 127\n", XCIQuote(guestProj)];
         [script appendString:@"echo '[B] --- 构建脚本前 3 行 ---'\n"];
         [script appendString:@"sed -n '1,3p' xc_build.sh 2>/dev/null || true\n"];
         [script appendString:@"echo '[B] --- 环境 ---'\n"];

@@ -54,6 +54,15 @@ if [ -x /var/jb/usr/bin/ld64 ] && [ ! -e /var/jb/usr/bin/ld ]; then
   ln -sf ld64 /var/jb/usr/bin/ld 2>/dev/null || true
 fi
 
+# 路线 B（App 内 iSH）：链接器是 lld 的 ld64.lld，得显式告诉 clang 两件事：
+#   1) --ld-path 指定真正的链接器（PATH 里没有名叫 ld 的东西）；
+#   2) -mlinker-version 让 clang 发 -platform_version，否则 lld 17 报 must specify -platform_version
+LINKFLAGS=""
+if [ -x /usr/bin/ld64.lld ]; then
+  [ -e /usr/bin/ld ] || ln -sf /usr/bin/ld64.lld /usr/bin/ld 2>/dev/null || true
+  LINKFLAGS="-mlinker-version=820 --ld-path=/usr/bin/ld64.lld"
+fi
+
 # ---- 收集源文件（文件名不要带空格）---------------------------------------
 SRC="$(ls *.m *.mm *.c *.cpp Sources/*.m Sources/*.mm Sources/*.c Sources/*.cpp 2>/dev/null || true)"
 [ -n "$SRC" ] || { echo "错误: 目录里没有 .m/.c 源文件"; exit 1; }
@@ -64,7 +73,7 @@ mkdir -p "$APP"
 
 # ---- 编译 -----------------------------------------------------------------
 echo "== 编译 $NAME ($ARCH / iOS $MIN_IOS)"
-"$CLANG" -target "$ARCH-apple-ios$MIN_IOS" \
+"$CLANG" $LINKFLAGS -target "$ARCH-apple-ios$MIN_IOS" \
   -isysroot "$SDK" \
   -fobjc-arc -fblocks -O2 -g -Wall -Wno-unused-parameter \
   -I. -ISources \

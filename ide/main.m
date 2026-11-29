@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.41-routeb-b64";              // 认包用，别删
+static NSString *const XCVer      = @"v0.42-tap-select";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -445,6 +445,12 @@ static NSString *XCRouteBBuildSH(void) {
            "[ -d \"$SDK\" ] || { echo '错误: 找不到 iPhoneOS SDK'; exit 1; }\n"
            "CLANG=/usr/lib/llvm17/bin/clang\n"
            "[ -x \"$CLANG\" ] || CLANG=$(command -v clang || echo clang)\n"
+           "LINKFLAGS=\n"
+           "if [ -x /usr/bin/ld64.lld ]; then\n"
+           "  [ -e /usr/bin/ld ] || ln -sf /usr/bin/ld64.lld /usr/bin/ld 2>/dev/null || true\n"
+           "  LINKFLAGS='-mlinker-version=820 --ld-path=/usr/bin/ld64.lld'\n"
+           "  echo \"== LINK : ld64.lld（ld 已软链）\"\n"
+           "fi\n"
            "LDID=\n"
            "for c in /opt/ldid /usr/local/bin/ldid /usr/bin/ldid ldid; do \"$c\" 2>&1 | grep -q 'Link Identity' && LDID=\"$c\" && break; done\n"
            "[ -n \"$LDID\" ] || { echo '错误: ldid 不可用（/opt/ldid,/usr/local/bin/ldid,/usr/bin/ldid,PATH 都试过）'; exit 3; }\n"
@@ -460,7 +466,7 @@ static NSString *XCRouteBBuildSH(void) {
            "echo \"== 编译 $NAME（arm64 / iOS 16.0）\"\n"
            "rm -rf build\n"
            "mkdir -p \"build/Payload/$NAME.app\"\n"
-           "\"$CLANG\" -target arm64-apple-ios16.0 -isysroot \"$SDK\" -fobjc-arc -fblocks -O2 -I. \\\n"
+           "\"$CLANG\" $LINKFLAGS -target arm64-apple-ios16.0 -isysroot \"$SDK\" -fobjc-arc -fblocks -O2 -I. \\\n"
            "  $(ls *.m 2>/dev/null) -framework Foundation -framework UIKit \\\n"
            "  -o \"build/Payload/$NAME.app/$NAME\"\n"
            "[ -f Info.plist ] && cp Info.plist \"build/Payload/$NAME.app/Info.plist\"\n"
@@ -2803,6 +2809,13 @@ static NSArray<NSString *> *XCRecents(void) {
     return [a isKindOfClass:[NSArray class]] ? a : @[];
 }
 
+static void XCRemoveRecent(NSString *dir) {
+    if (!dir.length) return;
+    NSMutableArray *a = [NSMutableArray arrayWithArray:XCRecents()];
+    [a removeObject:dir];
+    [[NSUserDefaults standardUserDefaults] setObject:a forKey:@"XCRecentProjects"];
+}
+
 static void XCAddRecent(NSString *dir) {
     if (!dir.length) return;
     NSMutableArray *a = [NSMutableArray arrayWithArray:XCRecents()];
@@ -2817,6 +2830,8 @@ static void XCAddRecent(NSString *dir) {
 @property (nonatomic, copy) void (^onClone)(void);
 @property (nonatomic, copy) void (^onOpen)(void);
 @property (nonatomic, copy) void (^onPick)(NSString *dir);
+@property (nonatomic, copy) void (^onDelete)(NSString *dir);   // 长按后由控制器弹确认再删
+@property (nonatomic) NSInteger selectedIndex;                 // 单击选中，双击才打开
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UIView *left;
 @property (nonatomic, strong) UIView *right;
@@ -2897,7 +2912,7 @@ static void XCAddRecent(NSString *dir) {
 
     UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     hdr.tag = 8005;
-    hdr.text = @"最近项目";
+    hdr.text = @"最近项目（单击选中 · 双击打开 · 长按删除）";
     hdr.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
     hdr.textColor = XCDim2();
     [self.right addSubview:hdr];
@@ -2919,10 +2934,22 @@ static void XCAddRecent(NSString *dir) {
         NSString *dir = self.recentDirs[i];
         UIControl *row = [[UIControl alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
         row.tag = 8200 + (NSInteger)i;
-        row.backgroundColor = (i == 0) ? XCSel() : [UIColor clearColor];
+        row.backgroundColor = ((NSInteger)i == self.selectedIndex) ? XCSel() : [UIColor clearColor];
         row.layer.cornerRadius = 6;
         row.clipsToBounds = YES;
-        [row addTarget:self action:@selector(tapRow:) forControlEvents:UIControlEventTouchUpInside];
+        // 触屏上没有「悬停」，所以：单击=选中，双击=打开，长按=删除
+        UITapGestureRecognizer *one = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                            action:@selector(onRowSingleTap:)];
+        UITapGestureRecognizer *two = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                            action:@selector(onRowDoubleTap:)];
+        two.numberOfTapsRequired = 2;
+        [one requireGestureRecognizerToFail:two];   // 双击时别再触发一次单击
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                                        action:@selector(onRowLongPress:)];
+        lp.minimumPressDuration = 0.6;
+        [row addGestureRecognizer:one];
+        [row addGestureRecognizer:two];
+        [row addGestureRecognizer:lp];
 
         UIImageView *ic = [[UIImageView alloc] initWithImage:XCSym(@"folder.fill", 17, XCAccent())];
         ic.contentMode = UIViewContentModeCenter;
@@ -2952,6 +2979,37 @@ static void XCAddRecent(NSString *dir) {
     NSInteger i = row.tag - 8200;
     if (i < 0 || (NSUInteger)i >= self.recentDirs.count) return;
     if (self.onPick) self.onPick(self.recentDirs[(NSUInteger)i]);
+}
+
+// 只改选中态，不动文件
+- (void)selectRowIndex:(NSInteger)i {
+    if (i < 0 || (NSUInteger)i >= self.recentDirs.count) return;
+    self.selectedIndex = i;
+    for (NSUInteger k = 0; k < self.recentDirs.count; k++) {
+        UIControl *row = (UIControl *)[self.right viewWithTag:8200 + (NSInteger)k];
+        row.backgroundColor = ((NSInteger)k == i) ? XCSel() : [UIColor clearColor];
+    }
+}
+
+- (void)onRowSingleTap:(UITapGestureRecognizer *)g {
+    [self selectRowIndex:g.view.tag - 8200];
+}
+
+- (void)onRowDoubleTap:(UITapGestureRecognizer *)g {
+    NSInteger i = g.view.tag - 8200;
+    if (i < 0 || (NSUInteger)i >= self.recentDirs.count) return;
+    [self selectRowIndex:i];
+    if (self.onPick) self.onPick(self.recentDirs[(NSUInteger)i]);
+}
+
+- (void)onRowLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    NSInteger i = g.view.tag - 8200;
+    if (i < 0 || (NSUInteger)i >= self.recentDirs.count) return;
+    [self selectRowIndex:i];
+    UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [fb impactOccurred];
+    if (self.onDelete) self.onDelete(self.recentDirs[(NSUInteger)i]);
 }
 
 - (void)layoutSubviews {
@@ -3946,7 +4004,38 @@ static void XCAddRecent(NSString *dir) {
         [s reloadList];
         [s flash:[NSString stringWithFormat:@"已打开 %@", [dir lastPathComponent]]];
     };
+    self.welcome.onDelete = ^(NSString *dir) {
+        __strong typeof(ws) s = ws;
+        if (s) [s deleteProjAt:dir];
+    };
     [self.view addSubview:self.welcome];
+}
+
+// 长按删除：先问一次，再动磁盘（项目目录整个删掉，不能撤销）
+- (void)deleteProjAt:(NSString *)dir {
+    if (!dir.length) return;
+    NSString *name = [dir lastPathComponent];
+    __weak typeof(self) weakSelf = self;
+    XCShowSheet(self, [NSString stringWithFormat:@"删除项目「%@」？", name],
+                [NSString stringWithFormat:@"会把整个目录删掉，不能撤销：\n%@", dir],
+                @[ @"删除", @"取消" ], nil, nil, nil, ^(NSInteger i) {
+        if (i != 0) return;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        NSError *err = nil;
+        if (![[NSFileManager defaultManager] removeItemAtPath:dir error:&err]) {
+            [s alertTitle:@"删除失败" message:err.localizedDescription ?: @"未知原因"];
+            return;
+        }
+        XCRemoveRecent(dir);
+        if ([s.projectRoot isEqualToString:dir]) {
+            s.projectRoot = nil;
+            s.listDir = XCRootDir;
+            [s reloadList];
+        }
+        [s.welcome updateRecents:XCRecents()];
+        [s flash:[NSString stringWithFormat:@"已删除 %@", name]];
+    }, nil);
 }
 
 - (void)dismissWelcome {
