@@ -416,6 +416,31 @@ static NSString *XCIQuote(NSString *s) {
 
 #pragma mark - 构建
 
+- (nullable NSData *)pullGuestFile:(NSString *)guestPath {
+    NSMutableString *b64 = [NSMutableString string];
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block NSInteger st = -1;
+    NSString *cmd = [NSString stringWithFormat:@"base64 < %@ | tr -d '\\n'", XCIQuote(guestPath)];
+    XCICommandHandle *h = [[XCIRouteB shared] streamCommand:cmd
+                                                    onLine:^(NSString *line) {
+        [b64 appendString:line];
+    }
+                                                completion:^(NSInteger status, int32_t exitCode) {
+        st = status;
+        dispatch_semaphore_signal(sem);
+    }];
+    if (!h) {
+        return nil;
+    }
+    [h closeInput];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_SEC)));
+    if (st != XCIStatusOK || b64.length == 0) {
+        return nil;
+    }
+    return [[NSData alloc] initWithBase64EncodedString:b64
+                                               options:NSDataBase64DecodingIgnoreUnknownCharacters];
+}
+
 - (void)buildProjectAt:(NSString *)projectDir
                command:(NSString *)command
                    log:(XCIBuildLogBlock)log

@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.45-snappy";              // 认包用，别删
+static NSString *const XCVer      = @"v0.46-incremental";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -475,11 +475,44 @@ static NSString *XCRouteBBuildSH(void) {
            "const CGSize CGSizeZero __attribute__((weak)) = {0, 0};\n"
            "const CGAffineTransform CGAffineTransformIdentity __attribute__((weak)) = {1, 0, 0, 1, 0, 0};\n"
            "XCEOF\n"
+           "# ---- 增量编译：按内容哈希缓存 .o，没改的文件不再重编 ----\n"
+           "HASHCMD=sha256sum; command -v sha256sum >/dev/null 2>&1 || HASHCMD=md5sum\n"
+           "CACHE=.xcpad-cache\n"
+           "mkdir -p \"$CACHE/obj\"\n"
+           "rm -f \"$CACHE/manifest.new\"\n"
+           "OBJS=; NEW=0; SKIP=0; T0=$(date +%s)\n"
+           "for f in *.m *.mm *.c; do\n"
+           "  [ -f \"$f\" ] || continue\n"
+           "  base=$(echo \"$f\" | tr '/.' '__')\n"
+           "  o=\"$CACHE/obj/$base.o\"\n"
+           "  h=$($HASHCMD \"$f\" | cut -d' ' -f1)\n"
+           "  old=$(grep \"^$base \" \"$CACHE/manifest.txt\" 2>/dev/null | cut -d' ' -f2)\n"
+           "  if [ -f \"$o\" ] && [ \"$h\" = \"$old\" ]; then\n"
+           "    SKIP=$((SKIP+1))\n"
+           "  else\n"
+           "    echo \"== 编译 $f\"\n"
+           "    \"$CLANG\" -target arm64-apple-ios16.0 -isysroot \"$SDK\" -fobjc-arc -fblocks -O2 -I. -c \"$f\" -o \"$o\" || exit 1\n"
+           "    NEW=$((NEW+1))\n"
+           "  fi\n"
+           "  echo \"$base $h\" >> \"$CACHE/manifest.new\"\n"
+           "  OBJS=\"$OBJS $o\"\n"
+           "done\n"
+           "co=\"$CACHE/obj/__xcpad_compat.o\"\n"
+           "ch=$($HASHCMD \"$COMPAT\" | cut -d' ' -f1)\n"
+           "cold=$(grep '^__xcpad_compat ' \"$CACHE/manifest.txt\" 2>/dev/null | cut -d' ' -f2)\n"
+           "if [ -f \"$co\" ] && [ \"$ch\" = \"$cold\" ]; then SKIP=$((SKIP+1)); else\n"
+           "  \"$CLANG\" -target arm64-apple-ios16.0 -isysroot \"$SDK\" -O2 -c \"$COMPAT\" -o \"$co\" || exit 1\n"
+           "  NEW=$((NEW+1))\n"
+           "fi\n"
+           "echo \"__xcpad_compat $ch\" >> \"$CACHE/manifest.new\"\n"
+           "OBJS=\"$OBJS $co\"\n"
+           "mv -f \"$CACHE/manifest.new\" \"$CACHE/manifest.txt\"\n"
+           "echo \"== 增量：编译 $NEW 个 / 跳过 $SKIP 个（$(( $(date +%s) - T0 )) 秒）\"\n"
            "rm -rf build\n"
            "mkdir -p \"build/Payload/$NAME.app\"\n"
-           "\"$CLANG\" $LINKFLAGS -target arm64-apple-ios16.0 -isysroot \"$SDK\" -fobjc-arc -fblocks -O2 -I. \\\n"
-           "  $(ls *.m 2>/dev/null) \"$COMPAT\" -framework Foundation -framework UIKit \\\n"
-           "  -o \"build/Payload/$NAME.app/$NAME\"\n"
+           "echo '== 链接'\n"
+           "\"$CLANG\" $LINKFLAGS -target arm64-apple-ios16.0 -isysroot \"$SDK\" -O2 $OBJS \\\n"
+           "  -framework Foundation -framework UIKit -o \"build/Payload/$NAME.app/$NAME\"\n"
            "[ -f Info.plist ] && cp Info.plist \"build/Payload/$NAME.app/Info.plist\"\n"
            "printf 'APPL????' > \"build/Payload/$NAME.app/PkgInfo\"\n"
            "chmod 755 \"build/Payload/$NAME.app/$NAME\"\n"
@@ -5538,6 +5571,67 @@ static NSTimer *gBuildLogTimer = nil;
     return abs ?: @"";
 }
 
+// 构建产物在 guest 的 fakefs 里，宿主看不到——用 base64 从 stdin 反着拉回来（小文件够用）
+- (void)exportArtifactFromProject:(NSString *)proj {
+    if (!proj.length) return;
+    NSString *name = [proj lastPathComponent];
+    NSString *guestIpa = [proj stringByAppendingPathComponent:
+                          [NSString stringWithFormat:@"build/%@.ipa", name]];
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"MMdd-HHmmss";
+    NSString *builds = [XCRootDir stringByAppendingPathComponent:@"Builds"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:builds
+                             withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *dest = [builds stringByAppendingPathComponent:
+                      [NSString stringWithFormat:@"%@-%@.ipa", name, [df stringFromDate:[NSDate date]]]];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        NSData *data = nil;
+        if ([XCIRouteB shared].isBooted) {
+            data = [[XCIBuildRunner shared] pullGuestFile:guestIpa];
+        }
+        if (data.length == 0) {
+            data = [NSData dataWithContentsOfFile:guestIpa];   // 路线 A：本来就在设备盘上
+        }
+        if (data.length == 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [s logLine:@"（没有取到 ipa，产物可能没生成：看上面 == 打包 那几行）"
+                      color:XCDim()];
+            });
+            return;
+        }
+        NSError *err = nil;
+        if (![data writeToFile:dest options:NSDataWritingAtomic error:&err]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [s logLine:[NSString stringWithFormat:@"✗ 导出失败：%@", err.localizedDescription]
+                      color:[UIColor systemRedColor]];
+            });
+            return;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [s logLine:[NSString stringWithFormat:@"✓ 产物已导出：%@（%.1f KB）",
+                        dest, data.length / 1024.0]
+                  color:[UIColor systemGreenColor]];
+            [s shareArtifactAt:dest];
+        });
+    });
+}
+
+- (void)shareArtifactAt:(NSString *)path {
+    UIActivityViewController *vc =
+        [[UIActivityViewController alloc] initWithActivityItems:@[ [NSURL fileURLWithPath:path] ]
+                                         applicationActivities:nil];
+    if (vc.popoverPresentationController) {
+        vc.popoverPresentationController.sourceView = self.view;
+        vc.popoverPresentationController.sourceRect =
+            CGRectMake(self.view.bounds.size.width / 2.0, self.view.bounds.size.height / 2.0, 1, 1);
+    }
+    [self presentViewController:vc animated:YES completion:nil];
+}
+
 - (void)finishBuild:(int)status {
     [self flushBuildLogLines];
     self.building = NO;
@@ -5548,6 +5642,7 @@ static NSTimer *gBuildLogTimer = nil;
         [self setBuildStatus:[NSString stringWithFormat:@"✓ 构建成功 · %@", XCClock()]
                         color:[UIColor systemGreenColor]];
         [self reloadList];
+        [self exportArtifactFromProject:self.projectRoot];
         if (self.pendingInstall) {
             self.pendingInstall = NO;
             [self doInstall];

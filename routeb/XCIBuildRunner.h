@@ -44,6 +44,9 @@ typedef void (^XCIBuildDoneBlock)(int status);
                            done:(void (^)(int status))done;
 
 // 把 projectDir 下的普通文本文件推到 guest 同名路径，然后跑 command；log/done 在主队列回调。
+// 把 guest 里的文件拉回宿主（base64 走 stdout）。失败返回 nil。
+- (nullable NSData *)pullGuestFile:(NSString *)guestPath;
+
 - (void)buildProjectAt:(NSString *)projectDir
                command:(NSString *)command
                    log:(XCIBuildLogBlock)log
