@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.43-cgcompat";              // 认包用，别删
+static NSString *const XCVer      = @"v0.44-tap-anim";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -2864,6 +2864,7 @@ static void XCAddRecent(NSString *dir) {
 @property (nonatomic, strong) NSMutableArray<UIView *> *rows;
 @property (nonatomic, copy) NSArray<NSString *> *recentDirs;
 - (void)updateRecents:(NSArray<NSString *> *)dirs;
+- (void)showAnimated;   // 淡入 + 轻微放大，别硬切
 @end
 
 @implementation XCWelcomeView
@@ -2946,6 +2947,17 @@ static void XCAddRecent(NSString *dir) {
     return self;
 }
 
+- (void)showAnimated {
+    self.hidden = NO;
+    self.alpha = 0.0;
+    self.panel.transform = XCScaleT(0.94);
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+        self.alpha = 1.0;
+        self.panel.transform = XCIdentityT();
+    } completion:nil];
+}
+
 - (void)tapNew { if (self.onNew) self.onNew(); }
 - (void)tapClone { if (self.onClone) self.onClone(); }
 - (void)tapOpen { if (self.onOpen) self.onOpen(); }
@@ -3009,23 +3021,54 @@ static void XCAddRecent(NSString *dir) {
 
 // 只改选中态，不动文件
 - (void)selectRowIndex:(NSInteger)i {
+    [self selectRowIndex:i animated:YES];
+}
+
+- (void)selectRowIndex:(NSInteger)i animated:(BOOL)animated {
     if (i < 0 || (NSUInteger)i >= self.recentDirs.count) return;
     self.selectedIndex = i;
-    for (NSUInteger k = 0; k < self.recentDirs.count; k++) {
-        UIControl *row = (UIControl *)[self.right viewWithTag:8200 + (NSInteger)k];
-        row.backgroundColor = ((NSInteger)k == i) ? XCSel() : [UIColor clearColor];
+    void (^apply)(void) = ^{
+        for (NSUInteger k = 0; k < self.recentDirs.count; k++) {
+            UIControl *row = (UIControl *)[self.right viewWithTag:8200 + (NSInteger)k];
+            row.backgroundColor = ((NSInteger)k == i) ? XCSel() : [UIColor clearColor];
+        }
+    };
+    if (animated) {
+        [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
+                         animations:apply completion:nil];
+    } else {
+        apply();
     }
 }
 
+// 按一下先缩一点再回弹，触屏上这就是「我收到了」的反馈
+- (void)pulseView:(UIView *)v {
+    [UIView animateWithDuration:0.09 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{ v.transform = XCScaleT(0.985); }
+                     completion:^(BOOL ok) {
+        [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{ v.transform = XCIdentityT(); }
+                         completion:nil];
+    }];
+}
+
 - (void)onRowSingleTap:(UITapGestureRecognizer *)g {
-    [self selectRowIndex:g.view.tag - 8200];
+    [self selectRowIndex:g.view.tag - 8200 animated:YES];
+    [self pulseView:g.view];
 }
 
 - (void)onRowDoubleTap:(UITapGestureRecognizer *)g {
     NSInteger i = g.view.tag - 8200;
     if (i < 0 || (NSUInteger)i >= self.recentDirs.count) return;
-    [self selectRowIndex:i];
-    if (self.onPick) self.onPick(self.recentDirs[(NSUInteger)i]);
+    [self selectRowIndex:i animated:NO];
+    __weak typeof(self) weakSelf = self;
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{ g.view.transform = XCScaleT(0.97); }
+                     completion:^(BOOL ok) {
+        __strong typeof(weakSelf) s = weakSelf;
+        [UIView animateWithDuration:0.1 animations:^{ g.view.transform = XCIdentityT(); }];
+        if (s && s.onPick) s.onPick(s.recentDirs[(NSUInteger)i]);
+    }];
 }
 
 - (void)onRowLongPress:(UILongPressGestureRecognizer *)g {
@@ -4035,13 +4078,39 @@ static void XCAddRecent(NSString *dir) {
         if (s) [s deleteProjAt:dir];
     };
     [self.view addSubview:self.welcome];
+    [self.welcome showAnimated];
 }
 
 // 长按删除：先问一次，再动磁盘（项目目录整个删掉，不能撤销）
 - (void)deleteProjAt:(NSString *)dir {
     if (!dir.length) return;
     NSString *name = [dir lastPathComponent];
+    NSFileManager *fm = [NSFileManager defaultManager];
     __weak typeof(self) weakSelf = self;
+
+    // 目录早就不在了：只清列表，不报错
+    if (![fm fileExistsAtPath:dir]) {
+        XCRemoveRecent(dir);
+        [self.welcome updateRecents:XCRecents()];
+        [self flash:[NSString stringWithFormat:@"%@ 已经不在了，已从列表移除", name]];
+        return;
+    }
+
+    // 沙盒够不到的位置（共享目录 / 旧版 root 包装出来的路径）：先说清楚，别给假希望
+    if (![fm isWritableFileAtPath:[dir stringByDeletingLastPathComponent]]) {
+        XCShowSheet(self, [NSString stringWithFormat:@"「%@」删不掉：没有写权限", name],
+                    [NSString stringWithFormat:@"它在 App 沙盒管不到的位置：\n%@\n\n只能从列表里移除；磁盘上的文件请用 Filza 或「文件」App 删。", dir],
+                    @[ @"从列表移除", @"取消" ], nil, nil, nil, ^(NSInteger i) {
+            if (i != 0) return;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            XCRemoveRecent(dir);
+            [s.welcome updateRecents:XCRecents()];
+            [s flash:[NSString stringWithFormat:@"已从列表移除 %@", name]];
+        }, nil);
+        return;
+    }
+
     XCShowSheet(self, [NSString stringWithFormat:@"删除项目「%@」？", name],
                 [NSString stringWithFormat:@"会把整个目录删掉，不能撤销：\n%@", dir],
                 @[ @"删除", @"取消" ], nil, nil, nil, ^(NSInteger i) {
@@ -4050,7 +4119,14 @@ static void XCAddRecent(NSString *dir) {
         if (!s) return;
         NSError *err = nil;
         if (![[NSFileManager defaultManager] removeItemAtPath:dir error:&err]) {
-            [s alertTitle:@"删除失败" message:err.localizedDescription ?: @"未知原因"];
+            // 走到这里多半是里面有 guest 写出来的 root 文件或权限位不对：再给一次「从列表移除」
+            XCShowSheet(s, @"删除失败", err.localizedDescription ?: @"未知原因",
+                        @[ @"从列表移除", @"取消" ], nil, nil, nil, ^(NSInteger k) {
+                if (k != 0) return;
+                XCRemoveRecent(dir);
+                [s.welcome updateRecents:XCRecents()];
+                [s flash:[NSString stringWithFormat:@"已从列表移除 %@", name]];
+            }, nil);
             return;
         }
         XCRemoveRecent(dir);
@@ -4065,8 +4141,21 @@ static void XCAddRecent(NSString *dir) {
 }
 
 - (void)dismissWelcome {
-    if (!self.welcome) return;
-    self.welcome.hidden = YES;
+    if (!self.welcome || self.welcome.hidden) return;
+    XCWelcomeView *w = self.welcome;
+    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseIn
+                     animations:^{
+        w.alpha = 0.0;
+        w.panel.transform = XCScaleT(0.97);
+    } completion:^(BOOL ok) {
+        w.hidden = YES;
+        w.alpha = 1.0;
+        w.panel.transform = XCIdentityT();
+        for (NSUInteger k = 0; k < w.recentDirs.count; k++) {
+            UIView *row = [w.right viewWithTag:8200 + (NSInteger)k];
+            row.transform = XCIdentityT();
+        }
+    }];
 }
 
 - (void)pulseList {
