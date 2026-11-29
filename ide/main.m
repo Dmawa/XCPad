@@ -4467,16 +4467,11 @@ static void XCAddRecent(NSString *dir) {
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
     NSUInteger n = isDir ? XCList(path).count : 0;
+    NSString *extra = isDir ? [NSString stringWithFormat:@"\n条目：%lu 个", (unsigned long)n] : @"";
     NSString *msg = [NSString stringWithFormat:
-        @"类型：%@
-大小：%.1f KB（%llu 字节）%@
-修改：%@
-
-%@",
+        @"类型：%@\n大小：%.1f KB（%llu 字节）%@\n修改：%@\n\n%@",
         isDir ? @"目录" : @"文件",
-        (double)sz / 1024.0, sz,
-        isDir ? [NSString stringWithFormat:@"
-条目：%lu 个", (unsigned long)n] : @"",
+        (double)sz / 1024.0, sz, extra,
         [df stringFromDate:mt], path];
     [self alertTitle:[path lastPathComponent] message:msg];
 }
@@ -4486,8 +4481,7 @@ static void XCAddRecent(NSString *dir) {
     NSString *name = [path lastPathComponent];
     __weak typeof(self) weakSelf = self;
     XCShowSheet(self, [NSString stringWithFormat:@"删除%@「%@」？", isDir ? @"目录" : @"文件", name],
-                [NSString stringWithFormat:@"删掉就没了，不能撤销：
-%@", path],
+                [NSString stringWithFormat:@"删掉就没了，不能撤销：\n%@", path],
                 @[ @"删除", @"取消" ], nil, nil, nil, ^(NSInteger i) {
         if (i != 0) return;
         __strong typeof(weakSelf) s = weakSelf;
