@@ -453,6 +453,67 @@ def newest_artifact(project):
     return best[1] if best else None
 
 
+def to_system_path(p):
+    """vroot 进程的路径 → 系统进程（TrollStore / uiopen）看得懂的路径。
+
+    roothide 的 python3 是 vroot 程序：它眼中的 / 是 jbroot，真实系统挂在 /rootfs。
+    交给系统服务前必须去掉 rootfs 前缀，并把 /var 换成 /private/var。
+    """
+    if not p:
+        return p
+    q = p
+    if q.startswith("/rootfs/"):
+        q = q[len("/rootfs"):]
+    if q.startswith("/var/"):
+        q = "/private" + q
+    elif q.startswith("/mobile/"):
+        q = "/private/var/" + q[len("/mobile/"):]
+    return q
+
+
+def find_trollstore_docs():
+    """TrollStore 的沙盒 Documents —— 它只读得到自己容器里的 IPA。"""
+    base = "/var/mobile/Containers/Data/Application"
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return None
+    for cdir in names:
+        meta = os.path.join(base, cdir,
+                            ".com.apple.mobile_container_manager.metadata.plist")
+        if not os.path.exists(meta):
+            continue
+        try:
+            import plistlib
+            with open(meta, "rb") as f:
+                md = plistlib.load(f)
+        except Exception:
+            continue
+        if md.get("MCMMetadataIdentifier") == "com.opa334.TrollStore":
+            docs = os.path.join(base, cdir, "Documents")
+            if os.path.isdir(docs):
+                return docs
+    return None
+
+
+def stage_for_trollstore(job, target):
+    """把 IPA 暂存进 TrollStore 容器，返回系统视角路径。失败就退回原路径的系统视角。"""
+    docs = find_trollstore_docs()
+    if not docs:
+        job.add("   ! 没找到 TrollStore 容器，直接尝试原路径")
+        return to_system_path(target)
+    staged = os.path.join(docs, os.path.basename(target))
+    try:
+        shutil.copy2(target, staged)
+        os.chmod(staged, 0o644)
+        subprocess.run(["chown", "mobile:mobile", staged], capture_output=True)
+    except Exception as e:
+        job.add("   ! 暂存失败（继续尝试原路径）: %s" % e)
+        return to_system_path(target)
+    job.add("   已暂存到 TrollStore 容器: " + staged)
+    return to_system_path(staged)
+
+
 def do_install(job, project, arts=None):
     target = None
     if arts:
@@ -478,8 +539,10 @@ def do_install(job, project, arts=None):
         return
 
     if target.endswith(".ipa") and shutil.which("uiopen"):
+        # 两个坑一起修：① rootfs 前缀 TrollStore 不认 ② 它读不到别的容器的文件
+        sys_target = stage_for_trollstore(job, target)
         r = subprocess.run(["uiopen", "--url",
-                            "apple-magnifier://install?url=file://" + target],
+                            "apple-magnifier://install?url=file://" + sys_target],
                            capture_output=True, text=True, env=env_for_build())
         if r.returncode == 0:
             job.add("✓ 已交给 TrollStore 安装")

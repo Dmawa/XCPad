@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.48-filemenu";              // 认包用，别删
+static NSString *const XCVer      = @"v0.49-welcome1tap";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -2890,7 +2890,7 @@ static void XCAddRecent(NSString *dir) {
 @property (nonatomic, copy) void (^onOpen)(void);
 @property (nonatomic, copy) void (^onPick)(NSString *dir);
 @property (nonatomic, copy) void (^onDelete)(NSString *dir);   // 长按后由控制器弹确认再删
-@property (nonatomic) NSInteger selectedIndex;                 // 单击选中，双击才打开
+@property (nonatomic) NSInteger selectedIndex;                 // 单击即打开，长按删除
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UIView *left;
 @property (nonatomic, strong) UIView *right;
@@ -2944,7 +2944,7 @@ static void XCAddRecent(NSString *dir) {
 
     UILabel *v = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     v.tag = 8004;
-    v.text = @"版本 26.2   ·   XCPad v0.23-welcome";
+    v.text = [NSString stringWithFormat:@"版本 26.2   ·   XCPad %@", XCVer];
     v.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
     v.textColor = XCDim();
     v.textAlignment = NSTextAlignmentCenter;
@@ -2972,7 +2972,7 @@ static void XCAddRecent(NSString *dir) {
 
     UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     hdr.tag = 8005;
-    hdr.text = @"最近项目（单击选中 · 双击打开 · 长按删除）";
+    hdr.text = @"最近项目（单击打开 · 长按删除）";
     hdr.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
     hdr.textColor = XCDim2();
     [self.right addSubview:hdr];
@@ -2999,7 +2999,7 @@ static void XCAddRecent(NSString *dir) {
     if (self.recentDirs && [self.recentDirs isEqualToArray:dirs]) return;
     self.recentDirs = dirs ?: @[];
     for (UIView *v in [self.right subviews]) {
-        if (v.tag >= 8200) [v removeFromSuperview];
+        if (v.tag >= 8200 || v.tag == 8006) [v removeFromSuperview];
     }
     for (NSUInteger i = 0; i < self.recentDirs.count; i++) {
         NSString *dir = self.recentDirs[i];
@@ -3008,19 +3008,14 @@ static void XCAddRecent(NSString *dir) {
         row.backgroundColor = ((NSInteger)i == self.selectedIndex) ? XCSel() : [UIColor clearColor];
         row.layer.cornerRadius = 6;
         row.clipsToBounds = YES;
-        // 触屏上没有「悬停」，所以：单击=选中，双击=打开，长按=删除
+        // 触屏上双击是很差的交互：一次点不动，人就以为坏了。
+        // 所以这里只有 单击=直接打开、长按=删除，不再挂双击手势（连等待窗口都没有）。
         UITapGestureRecognizer *one = [[UITapGestureRecognizer alloc] initWithTarget:self
                                                                             action:@selector(onRowSingleTap:)];
-        UITapGestureRecognizer *two = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                            action:@selector(onRowDoubleTap:)];
-        two.numberOfTapsRequired = 2;
-        // 不能 one requireGestureRecognizerToFail:two —— 那样单击要等双击窗口（约 0.3s）
-        // 过去才响应，手感就是「点了没反应」。宁可双击时多触发一次选中（无副作用）。
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
                                                                                         action:@selector(onRowLongPress:)];
         lp.minimumPressDuration = 0.6;
         [row addGestureRecognizer:one];
-        [row addGestureRecognizer:two];
         [row addGestureRecognizer:lp];
 
         UIImageView *ic = [[UIImageView alloc] initWithImage:XCSym(@"folder.fill", 17, XCAccent())];
@@ -3042,7 +3037,27 @@ static void XCAddRecent(NSString *dir) {
         path.textColor = XCDim2();
         [row addSubview:path];
 
+        // 右边一个小箭头：告诉人「这一行是能点进去的」，不用靠猜
+        UIImageView *chev = [[UIImageView alloc] initWithImage:XCSym(@"chevron.right", 11, XCDim2())];
+        chev.tag = 4;
+        chev.contentMode = UIViewContentModeCenter;
+        [row addSubview:chev];
+
         [self.right addSubview:row];
+    }
+
+    UILabel *hdr = (UILabel *)[self.right viewWithTag:8005];
+    if (!self.recentDirs.count) {
+        hdr.text = @"最近项目";
+        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
+        empty.tag = 8006;
+        empty.text = @"还没有最近项目\n点左边「新建项目…」开一个";
+        empty.numberOfLines = 2;
+        empty.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+        empty.textColor = XCDim2();
+        [self.right addSubview:empty];
+    } else {
+        hdr.text = @"最近项目（单击打开 · 长按删除）";
     }
     [self setNeedsLayout];
 }
@@ -3086,23 +3101,13 @@ static void XCAddRecent(NSString *dir) {
     }];
 }
 
+// 欢迎页的最近项目：单击就打开。触屏上双击等于「第一次点没反应」，所以不做了。
 - (void)onRowSingleTap:(UITapGestureRecognizer *)g {
-    [self selectRowIndex:g.view.tag - 8200 animated:YES];
-    [self pulseView:g.view];
-}
-
-- (void)onRowDoubleTap:(UITapGestureRecognizer *)g {
     NSInteger i = g.view.tag - 8200;
     if (i < 0 || (NSUInteger)i >= self.recentDirs.count) return;
-    [self selectRowIndex:i animated:NO];
-    __weak typeof(self) weakSelf = self;
-    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{ g.view.transform = XCScaleT(0.97); }
-                     completion:^(BOOL ok) {
-        __strong typeof(weakSelf) s = weakSelf;
-        [UIView animateWithDuration:0.1 animations:^{ g.view.transform = XCIdentityT(); }];
-        if (s && s.onPick) s.onPick(s.recentDirs[(NSUInteger)i]);
-    }];
+    [self selectRowIndex:i animated:YES];
+    [self pulseView:g.view];
+    if (self.onPick) self.onPick(self.recentDirs[(NSUInteger)i]);
 }
 
 - (void)onRowLongPress:(UILongPressGestureRecognizer *)g {
@@ -3154,6 +3159,11 @@ static void XCAddRecent(NSString *dir) {
     UILabel *hdr = (UILabel *)[self.right viewWithTag:8005];
     hdr.frame = CGRectMake(18, 16, self.right.bounds.size.width - 36, 16);
 
+    UILabel *empty = (UILabel *)[self.right viewWithTag:8006];
+    if (empty) {
+        empty.frame = CGRectMake(18, 46, self.right.bounds.size.width - 36, 44);
+    }
+
     CGFloat y = 40;
     for (NSUInteger i = 0; i < self.recentDirs.count; i++) {
         UIControl *row = (UIControl *)[self.right viewWithTag:8200 + (NSInteger)i];
@@ -3161,9 +3171,11 @@ static void XCAddRecent(NSString *dir) {
         UIImageView *ic = (UIImageView *)[row viewWithTag:1];
         ic.frame = CGRectMake(10, 13, 20, 20);
         UILabel *name = (UILabel *)[row viewWithTag:2];
-        name.frame = CGRectMake(38, 7, row.bounds.size.width - 50, 17);
+        name.frame = CGRectMake(38, 7, row.bounds.size.width - 74, 17);
         UILabel *path = (UILabel *)[row viewWithTag:3];
-        path.frame = CGRectMake(38, 24, row.bounds.size.width - 50, 13);
+        path.frame = CGRectMake(38, 24, row.bounds.size.width - 74, 13);
+        UIImageView *chev = (UIImageView *)[row viewWithTag:4];
+        chev.frame = CGRectMake(row.bounds.size.width - 26, 16, 14, 14);
         y += 50;
     }
 }
