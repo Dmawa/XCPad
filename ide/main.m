@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.49-welcome1tap";              // 认包用，别删
+static NSString *const XCVer      = @"v0.50-welcome2tap";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -2890,7 +2890,7 @@ static void XCAddRecent(NSString *dir) {
 @property (nonatomic, copy) void (^onOpen)(void);
 @property (nonatomic, copy) void (^onPick)(NSString *dir);
 @property (nonatomic, copy) void (^onDelete)(NSString *dir);   // 长按后由控制器弹确认再删
-@property (nonatomic) NSInteger selectedIndex;                 // 单击即打开，长按删除
+@property (nonatomic) NSInteger selectedIndex;                 // 单击选中，双击打开（打开不吃动画延迟）
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UIView *left;
 @property (nonatomic, strong) UIView *right;
@@ -2972,7 +2972,7 @@ static void XCAddRecent(NSString *dir) {
 
     UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     hdr.tag = 8005;
-    hdr.text = @"最近项目（单击打开 · 长按删除）";
+    hdr.text = @"最近项目（双击打开 · 长按删除）";
     hdr.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
     hdr.textColor = XCDim2();
     [self.right addSubview:hdr];
@@ -3008,14 +3008,19 @@ static void XCAddRecent(NSString *dir) {
         row.backgroundColor = ((NSInteger)i == self.selectedIndex) ? XCSel() : [UIColor clearColor];
         row.layer.cornerRadius = 6;
         row.clipsToBounds = YES;
-        // 触屏上双击是很差的交互：一次点不动，人就以为坏了。
-        // 所以这里只有 单击=直接打开、长按=删除，不再挂双击手势（连等待窗口都没有）。
+        // 触摸上「双击」本身就要按两下，所以不能再叠动画延迟：
+        // 单击=选中（立刻高亮），双击=打开（识别到就立刻开，不等动画完成），长按=删除。
         UITapGestureRecognizer *one = [[UITapGestureRecognizer alloc] initWithTarget:self
                                                                             action:@selector(onRowSingleTap:)];
+        UITapGestureRecognizer *two = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                            action:@selector(onRowDoubleTap:)];
+        two.numberOfTapsRequired = 2;
+        // 不让 one 等 two 失败：否则每次单击都要等 0.3s 才高亮，手感更差。
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
                                                                                         action:@selector(onRowLongPress:)];
         lp.minimumPressDuration = 0.6;
         [row addGestureRecognizer:one];
+        [row addGestureRecognizer:two];
         [row addGestureRecognizer:lp];
 
         UIImageView *ic = [[UIImageView alloc] initWithImage:XCSym(@"folder.fill", 17, XCAccent())];
@@ -3057,7 +3062,7 @@ static void XCAddRecent(NSString *dir) {
         empty.textColor = XCDim2();
         [self.right addSubview:empty];
     } else {
-        hdr.text = @"最近项目（单击打开 · 长按删除）";
+        hdr.text = @"最近项目（双击打开 · 长按删除）";
     }
     [self setNeedsLayout];
 }
@@ -3101,13 +3106,23 @@ static void XCAddRecent(NSString *dir) {
     }];
 }
 
-// 欢迎页的最近项目：单击就打开。触屏上双击等于「第一次点没反应」，所以不做了。
+// 单击：只选中 + 一点回弹，给「我收到了」的即时反馈
 - (void)onRowSingleTap:(UITapGestureRecognizer *)g {
     NSInteger i = g.view.tag - 8200;
     if (i < 0 || (NSUInteger)i >= self.recentDirs.count) return;
-    [self selectRowIndex:i animated:YES];
+    [self selectRowIndex:i animated:NO];
     [self pulseView:g.view];
-    if (self.onPick) self.onPick(self.recentDirs[(NSUInteger)i]);
+}
+
+// 双击：识别到就立刻打开。上一版把 onPick 塞进 0.12s 动画的 completion 里，
+// 等于每次双击都先等 120ms 才进项目 —— 这就是「卡手」的来源。
+- (void)onRowDoubleTap:(UITapGestureRecognizer *)g {
+    NSInteger i = g.view.tag - 8200;
+    if (i < 0 || (NSUInteger)i >= self.recentDirs.count) return;
+    [self selectRowIndex:i animated:NO];
+    UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [fb impactOccurred];
+    if (self.onPick) self.onPick(self.recentDirs[(NSUInteger)i]);   // 先开，再谈动画
 }
 
 - (void)onRowLongPress:(UILongPressGestureRecognizer *)g {
@@ -4126,7 +4141,8 @@ static void XCAddRecent(NSString *dir) {
     self.welcome.onPick = ^(NSString *dir) {
         __strong typeof(ws) s = ws;
         if (!s || !dir.length) return;
-        [s dismissWelcome];
+        // 双击打开要「手一落就进项目」：不走 0.16s 淡出，直接收掉
+        [s dismissWelcomeInstant];
         s.listDir = dir;
         [s reloadList];
         [s flash:[NSString stringWithFormat:@"已打开 %@", [dir lastPathComponent]]];
@@ -4196,6 +4212,19 @@ static void XCAddRecent(NSString *dir) {
         [s.welcome updateRecents:XCRecents()];
         [s flash:[NSString stringWithFormat:@"已删除 %@", name]];
     }, nil);
+}
+
+// 立即收掉欢迎窗（双击打开用这个）：不留 0.16s 淡出，避免「点了还得等」的卡手感
+- (void)dismissWelcomeInstant {
+    if (!self.welcome || self.welcome.hidden) return;
+    XCWelcomeView *w = self.welcome;
+    w.hidden = YES;
+    w.alpha = 1.0;
+    w.panel.transform = XCIdentityT();
+    for (NSUInteger k = 0; k < w.recentDirs.count; k++) {
+        UIView *row = [w.right viewWithTag:8200 + (NSInteger)k];
+        row.transform = XCIdentityT();
+    }
 }
 
 - (void)dismissWelcome {
