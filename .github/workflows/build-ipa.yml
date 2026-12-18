@@ -148,7 +148,7 @@ jobs:
                 ide/main.m routeb/XCIRouteB.m routeb/XCIBuildRunner.m \
                 -I routeb -I tools/ishsmoke \
                 "$IR/libIshKernel.a" \
-                -framework UIKit -framework Foundation -framework QuartzCore \
+                -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics \
                 -framework Security \
                 -lz -lsqlite3 \
                 -o build/XCPad.app/XCPad
