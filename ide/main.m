@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.51-gutter";              // 认包用，别删
+static NSString *const XCVer      = @"v0.52-linefocus";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -1190,6 +1190,9 @@ typedef void (^XCDoneBlock)(int status);
 @interface XCGutterView : UIView
 @property (nonatomic, weak) UITextView *textView;
 @property (nonatomic) NSInteger currentLine;
+@property (nonatomic) CGFloat numberWidth;
+- (NSInteger)lineAtY:(CGFloat)y;
+- (NSInteger)lineAtOffset:(NSUInteger)offset;
 @property (nonatomic, copy) NSDictionary<NSNumber *, UIColor *> *markers;
 @property (nonatomic, copy) NSArray<NSNumber *> *lineStarts;
 @end
@@ -1216,51 +1219,88 @@ typedef void (^XCDoneBlock)(int status);
     return (NSInteger)lo;
 }
 
-- (void)drawRect:(CGRect)rect {
+// 单一背景层：代码区由上方透明的 UITextView 接收触摸，左边保留行号点击区。
+- (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)event {
+    return p.x < self.numberWidth && [super pointInside:p withEvent:event];
+}
+
+- (void)visitFragments:(void (^)(NSInteger, CGRect, BOOL, BOOL *))visit {
     UITextView *tv = self.textView;
     NSLayoutManager *lm = tv.layoutManager;
     NSTextContainer *tc = tv.textContainer;
-    if (!lm || !tc) return;
+    if (!lm || !tc || !tv.bounds.size.height) return;
     CGFloat dy = tv.textContainerInset.top - tv.contentOffset.y;
-    CGFloat width = self.bounds.size.width;
-    UIFont *regular = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightRegular];
-    UIFont *bold = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightBold];
-    void (^drawLine)(NSInteger, CGRect) = ^(NSInteger line, CGRect frag) {
-        CGFloat y = CGRectGetMinY(frag) + dy, h = CGRectGetHeight(frag);
-        if (y + h < 0 || y > self.bounds.size.height) return;
-        BOOL current = line == self.currentLine;
-        UIColor *marker = self.markers[@(line)];
-        if (current) {
-            [[XCAccent() colorWithAlphaComponent:0.16] setFill];
-            UIRectFill(CGRectMake(0, y, width, h));
-        }
-        if (marker) {
-            [marker setFill];
-            UIBezierPath *dot = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(2, y + h / 2 - 3, 6, 6)];
-            [dot fill];
-        }
-        NSDictionary *attrs = @{NSFontAttributeName: current ? bold : regular,
-                                NSForegroundColorAttributeName: marker ?: (current ? XCText() : XCDim2())};
-        NSString *s = [NSString stringWithFormat:@"%ld", (long)line];
-        CGSize size = [s sizeWithAttributes:attrs];
-        [s drawAtPoint:CGPointMake(width - size.width - 5, y + (h - size.height) / 2) withAttributes:attrs];
-    };
     CGRect visible = CGRectMake(0, -dy, tc.size.width, tv.bounds.size.height);
     NSRange glyphs = [lm glyphRangeForBoundingRect:visible inTextContainer:tc];
-    [lm enumerateLineFragmentsForGlyphRange:glyphs usingBlock:^(CGRect frag, CGRect used,
+    __block BOOL done = NO;
+    if (glyphs.length) [lm enumerateLineFragmentsForGlyphRange:glyphs usingBlock:^(CGRect frag, CGRect used,
             NSTextContainer *container, NSRange range, BOOL *stop) {
+        if (!range.length) return;
+        frag.origin.y += dy;
+        if (CGRectGetMaxY(frag) <= 0 || frag.origin.y >= self.bounds.size.height) return;
         NSUInteger offset = [lm characterIndexForGlyphAtIndex:range.location];
         NSInteger line = [self lineAtOffset:offset];
-        if (self.lineStarts[line - 1].unsignedIntegerValue == offset) drawLine(line, frag);
+        visit(line, frag, self.lineStarts[line - 1].unsignedIntegerValue == offset, &done);
+        if (done) *stop = YES;
     }];
-    // 空文档和末尾换行后的光标行没有字形。
+    if (done) return;
     NSString *text = tv.textStorage.string;
     if (!text.length || [text characterAtIndex:text.length - 1] == 10) {
         CGRect extra = lm.extraLineFragmentRect;
-        if (!text.length && CGRectIsEmpty(extra)) extra = CGRectMake(0, 0, width, tv.font.lineHeight);
-        if (extra.size.height > 0) drawLine([self lineAtOffset:text.length], extra);
+        if (!text.length && CGRectIsEmpty(extra)) extra = CGRectMake(0, 0, self.numberWidth, tv.font.lineHeight);
+        extra.origin.y += dy;
+        if (extra.size.height > 0) visit([self lineAtOffset:text.length], extra, YES, &done);
     }
 }
+
+- (NSInteger)lineAtY:(CGFloat)y {
+    __block NSInteger found = 0;
+    [self visitFragments:^(NSInteger line, CGRect frag, BOOL first, BOOL *stop) {
+        if (y >= frag.origin.y && y < CGRectGetMaxY(frag)) { found = line; *stop = YES; }
+    }];
+    return found;
+}
+
+- (void)drawRect:(CGRect)rect {
+    CGFloat width = self.numberWidth;
+    UIFont *regular = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+    UIFont *bold = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightSemibold];
+    [self visitFragments:^(NSInteger line, CGRect frag, BOOL first, BOOL *stop) {
+        CGFloat y = frag.origin.y, h = frag.size.height;
+        BOOL current = line == self.currentLine;
+        if (current) {
+            [[XCAccent() colorWithAlphaComponent:0.11] setFill];
+            UIRectFillUsingBlendMode(CGRectMake(0, y, self.bounds.size.width, h), kCGBlendModeNormal);
+        }
+        if (!first) return;
+        UIColor *marker = self.markers[@(line)];
+        if (marker) {
+            [marker setFill];
+            CGFloat mid = y + h * 0.5;
+            if ([marker isEqual:XCWarn()]) {
+                UIBezierPath *triangle = [UIBezierPath bezierPath];
+                [triangle moveToPoint:CGPointMake(6, mid - 4)];
+                [triangle addLineToPoint:CGPointMake(10, mid + 3)];
+                [triangle addLineToPoint:CGPointMake(2, mid + 3)];
+                [triangle closePath];
+                [triangle fill];
+            } else {
+                [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(3, mid - 3, 6, 6)] fill];
+            }
+        }
+        NSDictionary *attrs = @{NSFontAttributeName: current ? bold : regular,
+                                NSForegroundColorAttributeName: marker ?: (current ? XCText() : XCDim())};
+        NSString *s = [NSString stringWithFormat:@"%ld", (long)line];
+        CGSize size = [s sizeWithAttributes:attrs];
+        if (size.width > width - 16) {
+            attrs = @{NSFontAttributeName: [regular fontWithSize:MAX(6, 10.5 * (width - 16) / size.width)],
+                      NSForegroundColorAttributeName: attrs[NSForegroundColorAttributeName]};
+            size = [s sizeWithAttributes:attrs];
+        }
+        [s drawAtPoint:CGPointMake(width - 5 - size.width, y + (h - size.height) / 2) withAttributes:attrs];
+    }];
+}
+
 @end
 
 // ---------------------------------------------------------------------------
@@ -1299,6 +1339,7 @@ typedef void (^XCSheetDone)(NSString *text);
 @property (nonatomic, assign) CGFloat panelW;
 @property (nonatomic, assign) CGFloat panelH;
 @property (nonatomic, assign) BOOL closing;
+@property (nonatomic) BOOL multilineRows;
 - (void)dismissSoft;
 - (void)setProgress:(double)p text:(NSString *)t;
 @end
@@ -1365,6 +1406,12 @@ typedef void (^XCSheetDone)(NSString *text);
             b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
             b.titleEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 14);
             b.titleLabel.font = [UIFont monospacedSystemFontOfSize:12.5 weight:UIFontWeightRegular];
+            if (self.multilineRows) {
+                b.titleLabel.numberOfLines = 0;
+                b.titleLabel.lineBreakMode = NSLineBreakByCharWrapping;
+                b.titleEdgeInsets = UIEdgeInsetsZero;
+                b.contentEdgeInsets = UIEdgeInsetsMake(8, 14, 8, 14);
+            }
             [b setTitle:self.items[i] forState:UIControlStateNormal];
             [b setTitleColor:XCText() forState:UIControlStateNormal];
             [b setTitleColor:XCAccent() forState:UIControlStateHighlighted];
@@ -1458,7 +1505,17 @@ typedef void (^XCSheetDone)(NSString *text);
         msgH = ceil(sz.height);
     }
     CGFloat rowsH = 0;
-    if (self.rows.count) rowsH = MIN(self.rows.count * 40.0, vb.size.height * 0.50);
+    CGFloat contentH = 0;
+    for (UIView *row in self.rows) {
+        CGFloat height = 40;
+        if (self.multilineRows) {
+            UILabel *label = ((UIButton *)row).titleLabel;
+            height = MAX(44, ceil([label sizeThatFits:CGSizeMake(w - 28, CGFLOAT_MAX)].height) + 16);
+        }
+        row.frame = CGRectMake(0, contentH, w, height);
+        contentH += height;
+    }
+    rowsH = MIN(contentH, vb.size.height * 0.50);
     CGFloat fieldH = self.field ? 40.0 : 0;
     CGFloat progH = self.progressMode ? 52.0 : 0;
     CGFloat btnH = self.progressMode ? 0.0 : 42.0;
@@ -1482,10 +1539,10 @@ typedef void (^XCSheetDone)(NSString *text);
     if (msgH > 0) { msg.frame = CGRectMake(pad, y, innerW, msgH); y += msgH + 8; }
     if (rowsH > 0) {
         self.scroll.frame = CGRectMake(0, y, w, rowsH);
-        self.scroll.contentSize = CGSizeMake(w, self.rows.count * 40.0);
+        self.scroll.contentSize = CGSizeMake(w, contentH);
         for (NSUInteger i = 0; i < self.rows.count; i++) {
             UIView *r = self.rows[i];
-            r.frame = CGRectMake(0, i * 40.0, w, 40.0);
+
             if (i > 0) {
                 UIView *line = [r viewWithTag:9300 + (NSInteger)i];
                 if (!line) {
@@ -3270,6 +3327,7 @@ static void XCAddRecent(NSString *dir) {
 @property (nonatomic, assign) BOOL consoleHasOutput;
 @property (nonatomic, assign) BOOL checkedOnce;
 @property (nonatomic, assign) BOOL dirty;
+@property (nonatomic, weak) UIView *dirtyDot;
 @property (nonatomic, assign) BOOL building;
 @property (nonatomic, assign) BOOL pendingInstall;
 @property (nonatomic, assign) BOOL didRestore;      // 界面状态只还原一次
@@ -3360,6 +3418,7 @@ static void XCAddRecent(NSString *dir) {
 - (void)refreshMarkers;
 - (void)resetDiagnostics;
 - (void)jumpToProblem:(NSDictionary *)problem;
+- (void)onGutterTap:(UITapGestureRecognizer *)tap;
 - (void)clearConsole;
 - (void)setConsoleVisible:(BOOL)v;
 - (void)logLine:(NSString *)line color:(UIColor *)color;
@@ -3448,7 +3507,7 @@ static void XCAddRecent(NSString *dir) {
 
     self.titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.titleLbl.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
-    self.titleLbl.textColor = XCDim2();
+    self.titleLbl.textColor = XCDim();
     self.titleLbl.text = XCVer;
     self.titleLbl.lineBreakMode = NSLineBreakByTruncatingMiddle;
     [self.header addSubview:self.titleLbl];
@@ -3548,7 +3607,7 @@ static void XCAddRecent(NSString *dir) {
 
     self.sectLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.sectLbl.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
-    self.sectLbl.textColor = XCDim2();
+    self.sectLbl.textColor = XCDim();
     self.sectLbl.text = @"PROJECT";
     self.sectLbl.backgroundColor = XCNavHead();
     [self.view addSubview:self.sectLbl];
@@ -3558,9 +3617,9 @@ static void XCAddRecent(NSString *dir) {
     self.list.dataSource = self;
     self.list.delegate = self;
     self.list.backgroundColor = XCNav();
-    self.list.separatorColor = [UIColor colorWithRed:0.1255 green:0.1255 blue:0.1412 alpha:1];
+    self.list.separatorStyle = UITableViewCellSeparatorStyleNone;
     self.list.separatorInset = UIEdgeInsetsMake(0, 14, 0, 0);
-    self.list.rowHeight = 28;
+    self.list.rowHeight = 31;
     self.list.indicatorStyle = UIScrollViewIndicatorStyleWhite;
     if (@available(iOS 11.0, *)) self.list.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [self.view addSubview:self.list];
@@ -3597,12 +3656,12 @@ static void XCAddRecent(NSString *dir) {
     [self.tabBar addSubview:self.tabsScroll];
 
     self.jumpBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
-    self.jumpBar.backgroundColor = XCBg();
+    self.jumpBar.backgroundColor = XCNav();
     [self.tabBar addSubview:self.jumpBar];
 
     self.crumbLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.crumbLbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
-    self.crumbLbl.textColor = XCDim();
+    self.crumbLbl.textColor = [UIColor colorWithWhite:0.69 alpha:1];
     self.crumbLbl.textAlignment = NSTextAlignmentLeft;
     self.crumbLbl.lineBreakMode = NSLineBreakByTruncatingMiddle;
     self.crumbLbl.text = @"没有打开的文件";
@@ -3624,7 +3683,7 @@ static void XCAddRecent(NSString *dir) {
     self.compBox.backgroundColor = XCBar2();
     self.compBox.layer.cornerRadius = 6;
     self.compBox.layer.borderWidth = 0.5;
-    self.compBox.layer.borderColor = XCAccent().CGColor;
+    self.compBox.layer.borderColor = XCLine().CGColor;
     self.compBox.clipsToBounds = YES;
     self.compBox.hidden = YES;
     [self.view addSubview:self.compBox];
@@ -3632,7 +3691,8 @@ static void XCAddRecent(NSString *dir) {
     // ---- 行号 + 编辑器 ----
     self.gutter = [[XCGutterView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
     self.gutter.backgroundColor = XCBg();
-    self.gutter.userInteractionEnabled = NO;
+    self.gutter.contentMode = UIViewContentModeRedraw;
+    [self.gutter addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onGutterTap:)]];
     [self.view addSubview:self.gutter];
 
     self.editor = [[UITextView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
@@ -3648,7 +3708,8 @@ static void XCAddRecent(NSString *dir) {
     self.editor.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
     self.editor.textContainerInset = UIEdgeInsetsMake(8, 6, 8, 6);
     self.editor.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
-    self.editor.backgroundColor = XCBg();
+    self.editor.opaque = NO;
+    self.editor.backgroundColor = UIColor.clearColor;
     self.editor.textColor = XCText();
     self.editor.tintColor = XCAccent();
     self.editor.indicatorStyle = UIScrollViewIndicatorStyleWhite;
@@ -3670,7 +3731,7 @@ static void XCAddRecent(NSString *dir) {
 
     // 调试区标题条：空面板也要看得出是「调试区」，否则就是一块黑
     self.consoleHead = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
-    self.consoleHead.backgroundColor = XCBar2();
+    self.consoleHead.backgroundColor = XCBar();
     self.consoleHead.hidden = YES;
     [self.view addSubview:self.consoleHead];
 
@@ -3689,9 +3750,12 @@ static void XCAddRecent(NSString *dir) {
     [self.consoleHead addSubview:bHideLog];
 
     self.issueChip = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
-    self.issueChip.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightMedium];
+    self.issueChip.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
+    self.issueChip.adjustsFontSizeToFitWidth = YES;
+    self.issueChip.minimumScaleFactor = 0.82;
     self.issueChip.textColor = XCDim2();
     self.issueChip.text = @"无问题";
+    self.issueChip.accessibilityLabel = @"无问题";
     [self.consoleHead addSubview:self.issueChip];
 
     // ---- 状态栏 ----
@@ -3798,9 +3862,10 @@ static void XCAddRecent(NSString *dir) {
     CGFloat H = self.view.bounds.size.height;
     UIEdgeInsets safe = self.view.safeAreaInsets;
     CGFloat toolH = 46, segH = 30, filterH = 26, footH = 26, sectH = 18;
-    CGFloat tabH = 30, jumpH = 24, statusH = 22, gutterW = 44;
-    CGFloat sideW = self.sideHidden ? 0 : ((W < 700) ? 190 : 250);
-    CGFloat chromeH = tabH + jumpH + 0.5;
+    CGFloat tabH = 32, jumpH = 26, statusH = 24, gutterW = 44;
+    CGFloat pixel = 1.0 / MAX(1.0, self.traitCollection.displayScale);
+    CGFloat sideW = self.sideHidden ? 0 : (W < 480 ? 154 : (W < 700 ? 190 : 250));
+    CGFloat chromeH = tabH + jumpH + pixel;
     CGFloat consoleH = self.consoleVisible ? MIN(260, H * 0.28) : 0;
     CGFloat bodyTop = safe.top + toolH;
     CGFloat bodyBottom = H - safe.bottom - statusH;
@@ -3811,7 +3876,7 @@ static void XCAddRecent(NSString *dir) {
     // ===== 顶栏 =====
     self.header.frame = CGRectMake(0, safe.top, W, toolH);
     UIView *hline = [self.header viewWithTag:9101];
-    hline.frame = CGRectMake(0, toolH - 0.5, W, 0.5);
+    hline.frame = CGRectMake(0, toolH - pixel, W, pixel);
 
     // 右组从右往左排
     CGFloat x = W - pad - 28;
@@ -3819,7 +3884,9 @@ static void XCAddRecent(NSString *dir) {
     x -= 32;
     self.consoleBtn.frame = CGRectMake(x, (toolH - 28) * 0.5, 28, 28);
     x -= 12;
-    CGFloat pillW = MIN(168, MAX(44, [self.statusPill sizeThatFits:CGSizeMake(240, toolH)].width));
+    BOOL showRoute = W >= 560;
+    CGFloat pillMax = W < 420 ? 72 : (W < 700 ? 116 : 168);
+    CGFloat pillW = MIN(pillMax, MAX(36, ceil([self.statusPill sizeThatFits:CGSizeMake(240, toolH)].width)));
     self.statusPill.frame = CGRectMake(x - pillW, 0, pillW, toolH);
     x -= (pillW + 9);
     self.statusDot.frame = CGRectMake(x - 7, (toolH - 7) * 0.5, 7, 7);
@@ -3834,9 +3901,9 @@ static void XCAddRecent(NSString *dir) {
     cur = self.markBox.hidden ? cur : ((self.markBox.frame).origin.x + (self.markBox.frame).size.width) + 9;
 
     // 中组贴住右组
-    CGFloat routeW = (W < 760) ? 76 : 92;
-    CGFloat groupW = 28 + 3 + 28 + 18 + 0.5 + routeW;
-    CGFloat midStart = MAX(cur + 70, rightStart - groupW);
+    CGFloat routeW = showRoute ? 96 : 0;
+    CGFloat groupW = 59 + (showRoute ? 18 + routeW : 0);
+    CGFloat midStart = rightStart - groupW;
     CGFloat mx = midStart;
     self.buildBtn.frame = CGRectMake(mx, (toolH - 28) * 0.5, 28, 28);
     mx += 31;
@@ -3848,14 +3915,16 @@ static void XCAddRecent(NSString *dir) {
         sep2.tag = 9103;
         [self.header addSubview:sep2];
     }
-    sep2.frame = CGRectMake(mx, 13, 0.5, toolH - 26);
+    sep2.hidden = !showRoute;
+    sep2.frame = CGRectMake(mx, 13, pixel, toolH - 26);
     mx += 9;
     self.routeBtn.frame = CGRectMake(mx, (toolH - 26) * 0.5, routeW, 26);
-    self.routeBtn.hidden = (W < 560);
+    self.routeBtn.hidden = !showRoute;
 
     // 项目名 + 路径（挤到中组左边的空间里）
-    CGFloat nameW = MAX(56, midStart - cur - 12);
-    self.projLbl.frame = CGRectMake(cur, 6, nameW, 17);
+    CGFloat nameW = MAX(0, midStart - cur - 10);
+    self.projLbl.hidden = nameW < 36;
+    self.projLbl.frame = CGRectMake(cur, nameW < 96 ? 14 : 6, nameW, 17);
     self.titleLbl.frame = CGRectMake(cur, 23, nameW, 13);
     self.titleLbl.hidden = (nameW < 96);
 
@@ -3871,7 +3940,7 @@ static void XCAddRecent(NSString *dir) {
     rl.frame = CGRectMake(sideW - 32, 2, 28, segH - 4);
     self.filterField.frame = CGRectMake(8, segH, MAX(0, sideW - 16), filterH - 6);
 
-    self.sectLbl.frame = CGRectMake(10, bodyTop + segH + filterH, sideW - 20, sectH);
+    self.sectLbl.frame = CGRectMake(10, bodyTop + segH + filterH, MAX(0, sideW - 20), sectH);
     self.sectLbl.hidden = (sideW == 0);
     CGFloat footTop = bodyBottom - footH;
     self.list.frame = CGRectMake(0, bodyTop + segH + filterH + sectH, sideW,
@@ -3883,7 +3952,7 @@ static void XCAddRecent(NSString *dir) {
     footHair.frame = CGRectMake(0, 0, sideW, 0.5);
     UIButton *bAdd = (UIButton *)[self.navFoot viewWithTag:9203];
     bAdd.frame = CGRectMake(6, 4, 28, footH - 8);
-    self.vline.frame = CGRectMake(MAX(0, sideW - 0.5), bodyTop, 0.5, fullH);
+    self.vline.frame = CGRectMake(MAX(0, sideW - pixel), bodyTop, pixel, fullH);
     self.vline.hidden = (sideW == 0);
 
     // ===== 编辑区 =====
@@ -3892,13 +3961,14 @@ static void XCAddRecent(NSString *dir) {
     self.tabBar.frame = CGRectMake(edX, bodyTop, edW, chromeH);
     self.tabsScroll.frame = CGRectMake(0, 0, MAX(40, edW - 38), tabH);
     self.settingsBtn.frame = CGRectMake(edW - 34, (tabH - 28) * 0.5, 28, 28);
-    self.jumpBar.frame = CGRectMake(0, tabH + 0.5, edW, jumpH);
+    self.jumpBar.frame = CGRectMake(0, tabH + pixel, edW, jumpH);
     self.crumbLbl.frame = CGRectMake(12, 0, MAX(40, edW - 42), jumpH);
     self.jumpBtn.frame = CGRectMake(edW - 26, (jumpH - 14) * 0.5, 16, 14);
 
     CGFloat edTop = bodyTop + chromeH;
     CGFloat edH = MAX(40, bodyH - chromeH);
-    self.gutter.frame = CGRectMake(edX, edTop, gutterW, edH);
+    self.gutter.numberWidth = gutterW;
+    self.gutter.frame = CGRectMake(edX, edTop, edW, edH);
     self.editor.frame = CGRectMake(edX + gutterW, edTop, MAX(40, edW - gutterW), edH);
 
     self.emptyView.frame = CGRectMake(edX, edTop, edW, edH);
@@ -3918,8 +3988,12 @@ static void XCAddRecent(NSString *dir) {
     CGFloat consoleTop = bodyBottom - consoleH;
     self.consoleHead.frame = CGRectMake(edX, consoleTop, edW, consoleH > 0 ? 26 : 0);
     self.consoleHead.hidden = (consoleH <= 0);
-    self.consoleTitle.frame = CGRectMake(10, 0, 150, 26);
-    self.issueChip.frame = CGRectMake(118, 0, MAX(0, edW - 118 - 96), 26);
+    self.consoleTitle.text = edW >= 360 ? @"调试区 · 构建输出" : @"调试区";
+    CGFloat titleW = edW >= 360 ? 100 : (edW >= 245 ? 38 : 0);
+    self.consoleTitle.hidden = titleW == 0;
+    self.consoleTitle.frame = CGRectMake(10, 0, titleW, 26);
+    CGFloat issueX = titleW ? titleW + 20 : 8;
+    self.issueChip.frame = CGRectMake(issueX, 0, MAX(0, edW - issueX - 92), 26);
     UIButton *bc = (UIButton *)[self.consoleHead viewWithTag:9301];
     bc.frame = CGRectMake(edW - 88, 0, 40, 26);
     UIButton *bh = (UIButton *)[self.consoleHead viewWithTag:9302];
@@ -3928,9 +4002,10 @@ static void XCAddRecent(NSString *dir) {
     self.console.hidden = (consoleH <= 0);
 
     // ===== 状态栏 =====
-    self.status.frame = CGRectMake(10, H - safe.bottom - statusH, W * 0.62 - 12, statusH);
-    self.statusRight.frame = CGRectMake(W * 0.62, H - safe.bottom - statusH,
-                                        W * 0.38 - 10, statusH);
+    CGFloat infoW = W < 600 ? 0 : MIN(326, floor(W * 0.40));
+    self.statusRight.hidden = !infoW;
+    self.status.frame = CGRectMake(10, H - safe.bottom - statusH, W - 20 - infoW, statusH);
+    self.statusRight.frame = CGRectMake(W - infoW, H - safe.bottom - statusH, MAX(0, infoW - 10), statusH);
 }
 
 
@@ -3988,15 +4063,26 @@ static void XCAddRecent(NSString *dir) {
     if (!self.tabsScroll) return;
     for (UIView *v in [self.tabsScroll.subviews copy]) [v removeFromSuperview];
     CGFloat h = MAX(24, self.tabsScroll.bounds.size.height);
+    CGFloat pixel = 1.0 / MAX(1.0, self.traitCollection.displayScale);
+    CGRect activeRect = CGRectNull;
     CGFloat x = 0;
     for (NSUInteger i = 0; i < self.tabs.count; i++) {
         NSString *p = self.tabs[i];
         BOOL active = [p isEqualToString:self.openFile ?: @""];
-        CGFloat w = MIN(196, MAX(98, (CGFloat)(p.lastPathComponent.length) * 7.2 + 46));
+        UIFont *font = [UIFont systemFontOfSize:12 weight:active ? UIFontWeightSemibold : UIFontWeightRegular];
+        CGFloat textW = ceil([p.lastPathComponent sizeWithAttributes:@{NSFontAttributeName:font}].width);
+        CGFloat w = MIN(220, MAX(104, textW + (active ? 68 : 56)));
         UIView *tab = [[UIView alloc] initWithFrame:CGRectMake(x, 0, w, h)];
         tab.backgroundColor = active ? XCBg() : [UIColor clearColor];
         tab.tag = 500 + (NSInteger)i;
         if (active) {
+            activeRect = tab.frame;
+            UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(w - 36, (h - 6) / 2, 6, 6)];
+            dot.layer.cornerRadius = 3;
+            dot.backgroundColor = XCText();
+            dot.hidden = !self.dirty;
+            [tab addSubview:dot];
+            self.dirtyDot = dot;
             UIView *top = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 1.5)];
             top.backgroundColor = XCAccent();
             [tab addSubview:top];
@@ -4007,20 +4093,21 @@ static void XCAddRecent(NSString *dir) {
         iv.frame = CGRectMake(9, (h - 13) * 0.5, 13, 13);
         [tab addSubview:iv];
 
-        UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(26, 0, w - 26 - 22, h)];
+        UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(26, 0, w - (active ? 66 : 54), h)];
         lb.text = p.lastPathComponent;
-        lb.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-        lb.textColor = active ? XCText() : XCDim();
+        lb.font = font;
+        lb.textColor = active ? XCText() : [UIColor colorWithWhite:0.68 alpha:1];
         lb.lineBreakMode = NSLineBreakByTruncatingMiddle;
         [tab addSubview:lb];
 
         UIButton *cl = XCIconBtn(@"xmark", 8, XCDim2(), self, @selector(onCloseTab:));
         cl.tag = 500 + (NSInteger)i;
-        cl.frame = CGRectMake(w - 21, (h - 18) * 0.5, 18, 18);
+        cl.frame = CGRectMake(w - 28, 0, 28, h);
+        cl.accessibilityLabel = [@"关闭 " stringByAppendingString:p.lastPathComponent];
         [tab addSubview:cl];
 
         UIView *hair = XCHairline(XCLine());
-        hair.frame = CGRectMake(w - 0.5, 0, 0.5, h);
+        hair.frame = CGRectMake(w - pixel, 0, pixel, h);
         [tab addSubview:hair];
 
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
@@ -4030,6 +4117,7 @@ static void XCAddRecent(NSString *dir) {
         x += w;
     }
     self.tabsScroll.contentSize = CGSizeMake(MAX(x, self.tabsScroll.bounds.size.width), h);
+    if (!CGRectIsNull(activeRect)) [self.tabsScroll scrollRectToVisible:activeRect animated:NO];
 }
 
 - (void)onTabTap:(UITapGestureRecognizer *)g {
@@ -4060,13 +4148,14 @@ static void XCAddRecent(NSString *dir) {
 - (void)clearEditor {
     self.openFile = nil;
     self.projectRoot = nil;
-    self.dirty = NO;
+    self.dirty = NO; self.dirtyDot.hidden = YES;
     self.editor.text = @"";
     self.gutter.lineStarts = nil;
     self.gutter.markers = nil;
     self.crumbLbl.text = @"没有打开的文件";
     self.emptyView.hidden = NO;
     self.gutter.hidden = YES;
+    if (self.navTab == 0) [self.list reloadData];
     [self applySyntax];
     [self.gutter setNeedsDisplay];
     [self updateStatus];
@@ -4101,6 +4190,7 @@ static void XCAddRecent(NSString *dir) {
 // ---- 顶栏「⋯」：Xcode 里分散在菜单里的那些命令 ----
 - (void)onMore {
     NSArray *items = @[@"保存（⌘S）", @"安装到设备", @"运行命令…", @"诊断", @"设置"];
+    if (self.routeBtn.hidden) items = [items arrayByAddingObject:@"选择编译路线…"];
     __weak typeof(self) ws = self;
     XCShowSheet(self, nil, nil, items, nil, nil, nil, ^(NSInteger i) {
         __strong typeof(ws) s = ws;
@@ -4110,6 +4200,7 @@ static void XCAddRecent(NSString *dir) {
             case 1: [s onInstall]; break;
             case 2: [s onCommand]; break;
             case 3: [s onDiag]; break;
+            case 5: [s onRoute]; break;
             default: [s onSettings]; break;
         }
     }, nil);
@@ -4412,10 +4503,11 @@ static void XCAddRecent(NSString *dir) {
         cell.textLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
         cell.textLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
         UIView *sel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 0)];
-        sel.backgroundColor = XCSel();
+        sel.backgroundColor = XCBar2();
         cell.selectedBackgroundView = sel;
     }
     NSString *name = self.rows[(NSUInteger)indexPath.row];
+    cell.backgroundColor = XCNav();
 
     // Navigator 图标（Xcode 风格：文件夹蓝、源码绿、头文件紫、plist 橙、脚本黄）
     NSString *sym = [self isHintRow:name] ? nil : XCFileSymbol(name);
@@ -4451,13 +4543,12 @@ static void XCAddRecent(NSString *dir) {
     }
 
     cell.textLabel.numberOfLines = 1;
-    cell.textLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    cell.textLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
     cell.textLabel.text = name;
     if ([name isEqualToString:@".."]) cell.textLabel.textColor = XCDim();
     else if ([self isHintRow:name]) cell.textLabel.textColor = [name hasPrefix:@"⚠"]
                                         ? [UIColor colorWithRed:1.0 green:0.45 blue:0.42 alpha:1]
                                         : XCDim2();
-    else if ([name hasSuffix:@"/"]) cell.textLabel.textColor = [UIColor colorWithRed:0.788 green:0.635 blue:0.153 alpha:1];
     else cell.textLabel.textColor = XCText();
 
     // 当前文件一直高亮：原来点完就 deselect，列表里看不出正在编哪个
@@ -4466,7 +4557,10 @@ static void XCAddRecent(NSString *dir) {
         isOpen = [[self.listDir stringByAppendingPathComponent:name] isEqualToString:self.openFile];
     }
     cell.backgroundColor = isOpen ? XCSel() : XCNav();
-    if (isOpen) cell.textLabel.textColor = [UIColor colorWithWhite:0.95 alpha:1.0];
+    if (isOpen) {
+        cell.textLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        cell.textLabel.textColor = UIColor.whiteColor;
+    }
     return cell;
 }
 
@@ -4638,7 +4732,7 @@ static void XCAddRecent(NSString *dir) {
     self.gutter.lineStarts = nil;
     [self refreshMarkers];
     self.editor.contentOffset = CGPointMake(0, 0);
-    self.dirty = NO;
+    self.dirty = NO; self.dirtyDot.hidden = YES;
     [self openTabForPath:path];
     {
         NSString *rel = [path stringByReplacingOccurrencesOfString:XCRootDir withString:@""];
@@ -4647,6 +4741,7 @@ static void XCAddRecent(NSString *dir) {
     }
     self.emptyView.hidden = YES;
     self.gutter.hidden = NO;
+    if (self.navTab == 0) [self.list reloadData];
     [self applySyntax];
     [self.gutter setNeedsDisplay];
     [self updateStatus];
@@ -4656,14 +4751,14 @@ static void XCAddRecent(NSString *dir) {
 - (void)saveIfDirty {
     if (!self.dirty || !self.openFile) return;
     if (XCWriteText(self.openFile, self.editor.text)) {
-        self.dirty = NO;
+        self.dirty = NO; self.dirtyDot.hidden = YES;
     }
 }
 
 - (void)onSave {
     if (!self.openFile) { [self flash:@"没打开文件"]; return; }
     if (XCWriteText(self.openFile, self.editor.text)) {
-        self.dirty = NO;
+        self.dirty = NO; self.dirtyDot.hidden = YES;
         [self flash:@"已保存"];
     } else {
         [self flash:@"保存失败"];
@@ -4820,7 +4915,7 @@ static void XCAddRecent(NSString *dir) {
     tv.text = [tv.text stringByReplacingCharactersInRange:r withString:s];
     NSUInteger caret = r.location + s.length;
     tv.selectedRange = NSMakeRange(MIN(caret, tv.text.length), 0);
-    self.dirty = YES;
+    self.dirty = YES; self.dirtyDot.hidden = NO;
     self.gutter.lineStarts = nil;
     if (self.openFile) [self.editedSources addObject:self.openFile.stringByStandardizingPath];
     self.gutter.markers = nil;
@@ -4832,7 +4927,7 @@ static void XCAddRecent(NSString *dir) {
 
 
 - (void)textViewDidChange:(UITextView *)textView {
-    self.dirty = YES;
+    self.dirty = YES; self.dirtyDot.hidden = NO;
     self.gutter.lineStarts = nil;
     if (self.openFile) [self.editedSources addObject:self.openFile.stringByStandardizingPath];
     self.gutter.markers = nil;
@@ -5294,6 +5389,7 @@ static NSString *const XCStateKey = @"XCPadUIState";
     self.statusPill.text = text;
     self.statusPill.textColor = c ?: XCDim();
     self.statusDot.backgroundColor = c ?: XCDim2();
+    [self.view setNeedsLayout];
 }
 
 - (void)onBuild {
@@ -5886,6 +5982,7 @@ static NSTimer *gBuildLogTimer = nil;
     [self.problems removeAllObjects];
     self.diagnosticRoot = (self.projectRoot ?: self.listDir).stringByStandardizingPath;
     self.editedSources = [NSMutableSet set];
+    self.issueChip.accessibilityLabel = @"构建中";
     self.issueChip.text = @"构建中…";
     self.issueChip.textColor = XCDim2();
     self.gutter.markers = nil;
@@ -6227,6 +6324,41 @@ static NSTimer *gBuildLogTimer = nil;
     });
 }
 
+- (void)onGutterTap:(UITapGestureRecognizer *)tap {
+    if (!self.openFile || self.presentedViewController || !self.gutter.markers.count) return;
+    NSInteger line = [self.gutter lineAtY:[tap locationInView:self.gutter].y];
+    if (line < 1 || !self.gutter.markers[@(line)]) return;
+    NSString *path = self.openFile.stringByStandardizingPath;
+    NSMutableArray<NSDictionary *> *matches = [NSMutableArray array];
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    for (NSInteger pass = 0; pass < 2; ++pass) {
+        for (NSDictionary *p in self.problems) {
+            if (![path isEqualToString:p[@"path"]] || [p[@"line"] integerValue] != line) continue;
+            BOOL warning = [p[@"sev"] isEqualToString:@"warning"];
+            if (warning != (pass == 1)) continue;
+            [matches addObject:p];
+            [titles addObject:[NSString stringWithFormat:@"%@ · 第 %@ 列  %@",
+                               warning ? @"警告" : @"错误", p[@"col"], p[@"msg"]]];
+        }
+    }
+    if (!matches.count) return;
+    [self hideCompletions];
+    NSString *title = [NSString stringWithFormat:@"第 %ld 行  ·  %@", (long)line, path.lastPathComponent];
+    __weak typeof(self) weakSelf = self;
+    XCSheetController *sheet = XCShowSheet(nil, title, nil, titles, nil, nil, nil, ^(NSInteger i) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || (NSUInteger)i >= matches.count) return;
+        if (![s.openFile.stringByStandardizingPath isEqualToString:path] ||
+            [s.problems indexOfObjectIdenticalTo:matches[i]] == NSNotFound) {
+            [s flash:@"诊断已更新，请重新选择"];
+            return;
+        }
+        [s jumpToProblem:matches[i]];
+    }, nil);
+    sheet.multilineRows = YES;
+    XCPresentSheet(self, sheet, 0);
+}
+
 - (void)onJumpError {
     if (!self.problems.count) { [self flash:@"没有编译错误"]; return; }
     for (NSDictionary *p in self.problems) {
@@ -6245,6 +6377,10 @@ static NSTimer *gBuildLogTimer = nil;
     if (![file isEqualToString:self.openFile.stringByStandardizingPath]) [self openFile:file];
     if (![file isEqualToString:self.openFile.stringByStandardizingPath]) return;
     NSInteger line = [p[@"line"] integerValue];
+    if (line < 1 || line > [self.gutter lineAtOffset:self.editor.textStorage.length]) {
+        [self flash:@"诊断行号已失效，请重新构建"];
+        return;
+    }
     NSRange r = XCRangeForLine(self.editor.text, line);
     [self.editor setSelectedRange:r];
     [self.editor scrollRangeToVisible:r];
@@ -6308,7 +6444,7 @@ static NSTimer *gBuildLogTimer = nil;
     [self.gutter setNeedsDisplay];
     if (self.building) return;
     self.status.text = [NSString stringWithFormat:@"Ln %ld, Col %ld     %@%@",
-                        (long)line, (long)col, self.issueChip.text ?: @"", self.dirty ? @"     ● 未保存" : @""];
+                        (long)line, (long)col, self.dirty ? @"未保存     " : @"", self.issueChip.accessibilityLabel ?: @""];
 }
 
 - (void)updateStatus {
@@ -6321,13 +6457,25 @@ static NSTimer *gBuildLogTimer = nil;
     NSString *issueTxt = (errs || warns)
         ? [NSString stringWithFormat:@"%lu 个错误  %lu 个警告", (unsigned long)errs, (unsigned long)warns]
         : @"✓ 无问题";
-    self.issueChip.text = issueTxt;
+    self.issueChip.accessibilityLabel = issueTxt;
+    if (errs || warns) {
+        NSMutableAttributedString *counts = [[NSMutableAttributedString alloc] init];
+        if (errs) [counts appendAttributedString:[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"● %lu", (unsigned long)errs]
+            attributes:@{NSForegroundColorAttributeName:XCErr()}]];
+        if (warns) [counts appendAttributedString:[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%@▲ %lu", errs ? @"    " : @"", (unsigned long)warns]
+            attributes:@{NSForegroundColorAttributeName:XCWarn()}]];
+        self.issueChip.attributedText = counts;
+    } else {
+        self.issueChip.text = issueTxt;
+        self.issueChip.textColor = XCDim();
+    }
     [self updateCaret];
-    self.status.textColor = errs ? XCErr() : XCDim();
+    self.status.textColor = [UIColor colorWithWhite:0.69 alpha:1];
     self.statusRight.text = [NSString stringWithFormat:@"%@    %@    UTF-8",
                              [self routeLabel], self.sdkLabel ?: @"SDK 自动"];
 
-    self.issueChip.textColor = errs ? XCErr() : (warns ? XCWarn() : XCDim2());
     self.emptyView.hidden = (self.openFile != nil);
     self.gutter.hidden = (self.openFile == nil);
     [self.consoleBtn setImage:XCSym(@"rectangle.bottomthird.inset.filled", 14,
