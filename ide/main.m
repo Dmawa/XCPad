@@ -54,7 +54,7 @@ static NSString *XCRootDir = nil;   // 运行期决定：共享目录 → App �
 static NSString *gRootNote = nil;   // shared / sandbox / readonly
 static NSString *const XCTheosDir = @"/var/jb/opt/theos";        // Theos
 static NSString *const XCTplDir   = @"/var/jb/opt/xcpad/templates"; // 模板目录
-static NSString *const XCVer      = @"v0.50-welcome2tap";              // 认包用，别删
+static NSString *const XCVer      = @"v0.51-gutter";              // 认包用，别删
 
 // ---------------------------------------------------------------------------
 // Xcode 暗色主题（按 Xcode Dark 取色）
@@ -1189,55 +1189,78 @@ typedef void (^XCDoneBlock)(int status);
 
 @interface XCGutterView : UIView
 @property (nonatomic, weak) UITextView *textView;
-@property (nonatomic, assign) NSInteger currentLine;   // 当前光标所在行，Xcode 会把它加粗
+@property (nonatomic) NSInteger currentLine;
+@property (nonatomic, copy) NSDictionary<NSNumber *, UIColor *> *markers;
+@property (nonatomic, copy) NSArray<NSNumber *> *lineStarts;
 @end
 
 @implementation XCGutterView
 
+// TextKit 和 selectedRange 都使用 UTF-16 偏移。仅在源码变化后重建索引。
+- (NSInteger)lineAtOffset:(NSUInteger)offset {
+    if (!self.lineStarts) {
+        NSString *text = self.textView.textStorage.string;
+        NSMutableArray *starts = [NSMutableArray arrayWithObject:@0];
+        for (NSUInteger i = 0; i < text.length; ++i) {
+            if ([text characterAtIndex:i] == 10) [starts addObject:@(i + 1)];
+        }
+        self.lineStarts = starts;
+    }
+    NSArray<NSNumber *> *starts = self.lineStarts;
+    NSUInteger lo = 0, hi = starts.count;
+    while (lo < hi) {
+        NSUInteger mid = lo + (hi - lo) / 2;
+        if (starts[mid].unsignedIntegerValue <= offset) lo = mid + 1;
+        else hi = mid;
+    }
+    return (NSInteger)lo;
+}
+
 - (void)drawRect:(CGRect)rect {
     UITextView *tv = self.textView;
-    if (!tv) return;
     NSLayoutManager *lm = tv.layoutManager;
     NSTextContainer *tc = tv.textContainer;
     if (!lm || !tc) return;
-
-    NSString *text = tv.textStorage.string ?: @"";
-    NSRange glyphRange = [lm glyphRangeForTextContainer:tc];
-
-    UIFont *f = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightRegular];
-    NSDictionary *attrs = @{
-        NSFontAttributeName : f,
-        NSForegroundColorAttributeName : XCDim2()
-    };
+    CGFloat dy = tv.textContainerInset.top - tv.contentOffset.y;
     CGFloat width = self.bounds.size.width;
-
-    __block NSInteger lineNo = 0;
-    [lm enumerateLineFragmentsForGlyphRange:glyphRange
-                                  usingBlock:^(CGRect fragRect, CGRect usedRect,
-                                               NSTextContainer *c, NSRange gRange,
-                                               BOOL *stop) {
-        NSRange cr = [lm characterRangeForGlyphRange:gRange actualGlyphRange:NULL];
-        BOOL startOfLine = (cr.location == 0);
-        if (!startOfLine && cr.location <= text.length) {
-            startOfLine = ([text characterAtIndex:cr.location - 1] == '\n');
+    UIFont *regular = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightRegular];
+    UIFont *bold = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightBold];
+    void (^drawLine)(NSInteger, CGRect) = ^(NSInteger line, CGRect frag) {
+        CGFloat y = CGRectGetMinY(frag) + dy, h = CGRectGetHeight(frag);
+        if (y + h < 0 || y > self.bounds.size.height) return;
+        BOOL current = line == self.currentLine;
+        UIColor *marker = self.markers[@(line)];
+        if (current) {
+            [[XCAccent() colorWithAlphaComponent:0.16] setFill];
+            UIRectFill(CGRectMake(0, y, width, h));
         }
-        if (!startOfLine) return;
-        lineNo++;
-        CGFloat y = fragRect.origin.y + tv.textContainerInset.top - tv.contentOffset.y;
-        if (y < -20 || y > self.bounds.size.height + 20) return;
-        NSString *s = [NSString stringWithFormat:@"%ld", (long)lineNo];
-        BOOL cur = (lineNo == self.currentLine);
-        NSDictionary *a = cur
-            ? @{NSFontAttributeName : [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightBold],
-                NSForegroundColorAttributeName : XCText()}
-            : attrs;
-        CGSize sz = [s sizeWithAttributes:a];
-        [s drawAtPoint:CGPointMake(width - sz.width - 6,
-                                   y + (fragRect.size.height - sz.height) * 0.5)
-        withAttributes:a];
+        if (marker) {
+            [marker setFill];
+            UIBezierPath *dot = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(2, y + h / 2 - 3, 6, 6)];
+            [dot fill];
+        }
+        NSDictionary *attrs = @{NSFontAttributeName: current ? bold : regular,
+                                NSForegroundColorAttributeName: marker ?: (current ? XCText() : XCDim2())};
+        NSString *s = [NSString stringWithFormat:@"%ld", (long)line];
+        CGSize size = [s sizeWithAttributes:attrs];
+        [s drawAtPoint:CGPointMake(width - size.width - 5, y + (h - size.height) / 2) withAttributes:attrs];
+    };
+    CGRect visible = CGRectMake(0, -dy, tc.size.width, tv.bounds.size.height);
+    NSRange glyphs = [lm glyphRangeForBoundingRect:visible inTextContainer:tc];
+    [lm enumerateLineFragmentsForGlyphRange:glyphs usingBlock:^(CGRect frag, CGRect used,
+            NSTextContainer *container, NSRange range, BOOL *stop) {
+        NSUInteger offset = [lm characterIndexForGlyphAtIndex:range.location];
+        NSInteger line = [self lineAtOffset:offset];
+        if (self.lineStarts[line - 1].unsignedIntegerValue == offset) drawLine(line, frag);
     }];
+    // 空文档和末尾换行后的光标行没有字形。
+    NSString *text = tv.textStorage.string;
+    if (!text.length || [text characterAtIndex:text.length - 1] == 10) {
+        CGRect extra = lm.extraLineFragmentRect;
+        if (!text.length && CGRectIsEmpty(extra)) extra = CGRectMake(0, 0, width, tv.font.lineHeight);
+        if (extra.size.height > 0) drawLine([self lineAtOffset:text.length], extra);
+    }
 }
-
 @end
 
 // ---------------------------------------------------------------------------
@@ -3234,6 +3257,8 @@ static void XCAddRecent(NSString *dir) {
 @property (nonatomic, strong) NSMutableArray<NSString *> *rows;   // 列表显示项
 @property (nonatomic, strong) NSMutableArray<NSString *> *rowPaths;  // 产物页：每行对应的绝对路径
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *problems;
+@property (nonatomic, copy) NSString *diagnosticRoot;
+@property (nonatomic, strong) NSMutableSet<NSString *> *editedSources;
 @property (nonatomic, copy)   NSString *buildArch;      // 传给 xc_build.sh 的 ARCH
 @property (nonatomic, copy)   NSString *routeChoice;    // a 原生 / b TheosLab / auto
 @property (nonatomic, copy)   NSString *sdkLabel;       // 状态栏显示的 SDK
@@ -3331,6 +3356,10 @@ static void XCAddRecent(NSString *dir) {
 - (void)saveIfDirty;
 - (void)reloadList;
 - (void)updateStatus;
+- (void)updateCaret;
+- (void)refreshMarkers;
+- (void)resetDiagnostics;
+- (void)jumpToProblem:(NSDictionary *)problem;
 - (void)clearConsole;
 - (void)setConsoleVisible:(BOOL)v;
 - (void)logLine:(NSString *)line color:(UIColor *)color;
@@ -4033,6 +4062,8 @@ static void XCAddRecent(NSString *dir) {
     self.projectRoot = nil;
     self.dirty = NO;
     self.editor.text = @"";
+    self.gutter.lineStarts = nil;
+    self.gutter.markers = nil;
     self.crumbLbl.text = @"没有打开的文件";
     self.emptyView.hidden = NO;
     self.gutter.hidden = YES;
@@ -4554,15 +4585,7 @@ static void XCAddRecent(NSString *dir) {
 
     if (self.navTab == 1) {
         if ((NSUInteger)indexPath.row < self.problems.count) {
-            NSDictionary *p = self.problems[(NSUInteger)indexPath.row];
-            NSString *file = p[@"file"];
-            if (!XCExists(file)) file = [self.projectRoot stringByAppendingPathComponent:[file lastPathComponent]];
-            if (XCExists(file)) {
-                [self openFile:file];
-                NSRange r = XCRangeForLine(self.editor.text, [p[@"line"] integerValue]);
-                [self.editor setSelectedRange:r];
-                [self.editor scrollRangeToVisible:r];
-            }
+            [self jumpToProblem:self.problems[(NSUInteger)indexPath.row]];
         }
         return;
     }
@@ -4612,6 +4635,8 @@ static void XCAddRecent(NSString *dir) {
     // 这里不要收欢迎窗：启动时 restoreUIState 会重新 openFile 上次的文件，
     // 一收就把刚开始的欢迎窗吞掉了。只有用户从欢迎窗里选东西才收。
     self.editor.text = txt;
+    self.gutter.lineStarts = nil;
+    [self refreshMarkers];
     self.editor.contentOffset = CGPointMake(0, 0);
     self.dirty = NO;
     [self openTabForPath:path];
@@ -4796,7 +4821,9 @@ static void XCAddRecent(NSString *dir) {
     NSUInteger caret = r.location + s.length;
     tv.selectedRange = NSMakeRange(MIN(caret, tv.text.length), 0);
     self.dirty = YES;
-    [self.gutter setNeedsDisplay];
+    self.gutter.lineStarts = nil;
+    if (self.openFile) [self.editedSources addObject:self.openFile.stringByStandardizingPath];
+    self.gutter.markers = nil;
     [self updateStatus];
     [self hideCompletions];
 }
@@ -4806,7 +4833,9 @@ static void XCAddRecent(NSString *dir) {
 
 - (void)textViewDidChange:(UITextView *)textView {
     self.dirty = YES;
-    [self.gutter setNeedsDisplay];
+    self.gutter.lineStarts = nil;
+    if (self.openFile) [self.editedSources addObject:self.openFile.stringByStandardizingPath];
+    self.gutter.markers = nil;
     [self updateStatus];
     [NSObject cancelPreviousPerformRequestsWithTarget:self
                                              selector:@selector(applySyntax)
@@ -4826,7 +4855,9 @@ static void XCAddRecent(NSString *dir) {
 }
 
 - (void)textViewDidChangeSelection:(UITextView *)textView {
-    if (textView == self.editor) [self scheduleCompletions];
+    if (textView != self.editor) return;
+    [self updateCaret];
+    [self scheduleCompletions];
 }
 
 // 补全弹窗开着时按回车 = 选中第一条，而不是换行（Xcode 也是这个手感）
@@ -5335,7 +5366,7 @@ static NSTimer *gBuildLogTimer = nil;
     self.building = YES;
     self.pendingInstall = installAfter;
     [self setBuildStatus:@"构建中（路线 B · 设备内 Linux）…" color:[UIColor systemYellowColor]];
-    [self.problems removeAllObjects];
+    [self resetDiagnostics];
     [self clearConsole];
     [self setConsoleVisible:YES];
     [self logLine:@"== 路线 B：App 进程内 iSH 内核（Alpine）==" color:[UIColor systemGrayColor]];
@@ -5488,7 +5519,7 @@ static NSTimer *gBuildLogTimer = nil;
     self.building = YES;
     self.pendingInstall = installAfter;
     [self setBuildStatus:@"构建中…" color:[UIColor systemYellowColor]];
-    [self.problems removeAllObjects];
+    [self resetDiagnostics];
     [self clearConsole];
     [self setConsoleVisible:YES];
 
@@ -5547,7 +5578,7 @@ static NSTimer *gBuildLogTimer = nil;
     if (self.building) { [self flash:@"正在构建…"]; return; }
     self.building = YES;
     self.pendingInstall = installAfter;
-    [self.problems removeAllObjects];
+    [self resetDiagnostics];
     [self clearConsole];
     [self setConsoleVisible:YES];
     [self setBuildStatus:@"构建中…" color:[UIColor systemYellowColor]];
@@ -5655,7 +5686,7 @@ static NSTimer *gBuildLogTimer = nil;
 
     self.building = YES;
     self.pendingInstall = installAfter;
-    [self.problems removeAllObjects];
+    [self resetDiagnostics];
     [self clearConsole];
     [self setConsoleVisible:YES];
     [self setBuildStatus:@"构建中…" color:[UIColor systemYellowColor]];
@@ -5825,6 +5856,8 @@ static NSTimer *gBuildLogTimer = nil;
 - (void)finishBuild:(int)status {
     [self flushBuildLogLines];
     self.building = NO;
+    [self updateStatus];
+    if (status != 0 && self.navTab == 1) [self reloadList];
     [UIApplication sharedApplication].idleTimerDisabled = NO;
     if (status == 0) {
         [self logLine:@"✓ 构建成功" color:[UIColor systemGreenColor]];
@@ -5849,6 +5882,42 @@ static NSTimer *gBuildLogTimer = nil;
     }
 }
 
+- (void)resetDiagnostics {
+    [self.problems removeAllObjects];
+    self.diagnosticRoot = (self.projectRoot ?: self.listDir).stringByStandardizingPath;
+    self.editedSources = [NSMutableSet set];
+    self.issueChip.text = @"构建中…";
+    self.issueChip.textColor = XCDim2();
+    self.gutter.markers = nil;
+    [self.gutter setNeedsDisplay];
+    if (self.navTab == 1) [self reloadList];
+}
+
+// 保留子目录及构建时的工程根，不能拿另一个工程的同名文件兜底。
+- (NSString *)diagnosticPath:(NSString *)file {
+    NSString *root = self.diagnosticRoot;
+    if (!root.length || !file.length) return nil;
+    if ([file hasPrefix:@"/rootfs/"]) file = [file substringFromIndex:7];
+    NSString *path = file.isAbsolutePath ? file : [root stringByAppendingPathComponent:file];
+    path = path.stringByStandardizingPath;
+    return [path hasPrefix:[root stringByAppendingString:@"/"]] ? path : nil;
+}
+
+- (void)refreshMarkers {
+    NSString *path = self.openFile.stringByStandardizingPath;
+    NSMutableDictionary *markers = [NSMutableDictionary dictionary];
+    if (path && ![self.editedSources containsObject:path]) {
+        for (NSDictionary *p in self.problems) {
+            if (![p[@"path"] isEqualToString:path]) continue;
+            NSNumber *line = p[@"line"];
+            BOOL warning = [p[@"sev"] isEqualToString:@"warning"];
+            if (!warning || !markers[line]) markers[line] = warning ? XCWarn() : XCErr();
+        }
+    }
+    self.gutter.markers = markers;
+    [self.gutter setNeedsDisplay];
+}
+
 - (void)handleOutputLine:(NSString *)line {
     UIColor *c = [UIColor colorWithWhite:0.92 alpha:1.0];
     NSRegularExpression *re = [NSRegularExpression
@@ -5863,10 +5932,12 @@ static NSTimer *gBuildLogTimer = nil;
         NSString *sev = [line substringWithRange:[m rangeAtIndex:4]];
         NSString *msg = [line substringWithRange:[m rangeAtIndex:5]];
         if (![sev isEqualToString:@"note"]) {
-            [self.problems addObject:@{@"file" : file, @"line" : @(ln),
+            NSString *path = [self diagnosticPath:file] ?: @"";
+            [self.problems addObject:@{@"file" : file, @"path" : path, @"line" : @(ln),
                                        @"col" : @(col), @"sev" : sev, @"msg" : msg}];
+            if ([path isEqualToString:self.openFile.stringByStandardizingPath]) [self refreshMarkers];
         }
-        c = [sev hasPrefix:@"error"] ? [UIColor systemRedColor] : [UIColor systemYellowColor];
+        c = [sev hasSuffix:@"error"] ? [UIColor systemRedColor] : [UIColor systemYellowColor];
         self.status.text = [NSString stringWithFormat:@"%@:%ld:%ld %@", [file lastPathComponent], (long)ln, (long)col, sev];
     } else if ([line hasPrefix:@"✓"] || [line hasPrefix:@"OK:"] || [line rangeOfString:@"构建成功"].location != NSNotFound) {
         c = [UIColor systemGreenColor];
@@ -6018,7 +6089,7 @@ static NSTimer *gBuildLogTimer = nil;
 
     [self saveIfDirty];
     self.building = YES;
-    [self.problems removeAllObjects];
+    [self resetDiagnostics];
     [self clearConsole];
     [self setConsoleVisible:YES];
     [self logLine:[NSString stringWithFormat:@"$ %@", cmd] color:[UIColor systemGrayColor]];
@@ -6039,6 +6110,7 @@ static NSTimer *gBuildLogTimer = nil;
             [s logLine:[NSString stringWithFormat:@"✗ 结束（exit %d）", status]
                  color:[UIColor systemRedColor]];
         }
+        if (s.navTab == 1) [s reloadList];
         [s updateStatus];
     }];
 }
@@ -6157,16 +6229,27 @@ static NSTimer *gBuildLogTimer = nil;
 
 - (void)onJumpError {
     if (!self.problems.count) { [self flash:@"没有编译错误"]; return; }
-    NSDictionary *p = self.problems.firstObject;
-    NSString *file = p[@"file"];
-    if (!XCExists(file)) file = [self.projectRoot stringByAppendingPathComponent:[file lastPathComponent]];
-    if (!XCExists(file)) { [self flash:@"找不到出错文件"]; return; }
-    [self openFile:file];
+    for (NSDictionary *p in self.problems) {
+        if (![p[@"sev"] isEqualToString:@"warning"] && [p[@"path"] length]) {
+            [self jumpToProblem:p];
+            return;
+        }
+    }
+    [self jumpToProblem:self.problems.firstObject];
+}
+
+- (void)jumpToProblem:(NSDictionary *)p {
+    NSString *file = p[@"path"];
+    if (!file.length || !XCExists(file)) { [self flash:@"找不到工程内的出错文件"]; return; }
+    if ([self.editedSources containsObject:file]) { [self flash:@"源码已修改，请重新构建以更新位置"]; return; }
+    if (![file isEqualToString:self.openFile.stringByStandardizingPath]) [self openFile:file];
+    if (![file isEqualToString:self.openFile.stringByStandardizingPath]) return;
     NSInteger line = [p[@"line"] integerValue];
     NSRange r = XCRangeForLine(self.editor.text, line);
     [self.editor setSelectedRange:r];
     [self.editor scrollRangeToVisible:r];
     [self.editor becomeFirstResponder];
+    [self updateStatus];
     self.status.text = [NSString stringWithFormat:@"→ %@:%ld %@", [file lastPathComponent], (long)line, p[@"msg"]];
 }
 
@@ -6216,19 +6299,20 @@ static NSTimer *gBuildLogTimer = nil;
     }, nil);
 }
 
-- (void)updateStatus {
-    if (self.building) return;
-    NSInteger line = 1, col = 1;
-    NSString *text = self.editor.text ?: @"";
-    NSUInteger sel = self.editor.selectedRange.location;
-    if (sel > text.length) sel = text.length;
-    for (NSUInteger i = 0; i < sel; i++) {
-        if ([text characterAtIndex:i] == '\n') { line++; col = 1; }
-        else { col++; }
-    }
+- (void)updateCaret {
+    NSUInteger sel = MIN(self.editor.selectedRange.location, self.editor.textStorage.length);
+    NSInteger line = [self.gutter lineAtOffset:sel];
+    if (line < 1) return;
+    NSInteger col = (NSInteger)(sel - self.gutter.lineStarts[line - 1].unsignedIntegerValue) + 1;
     self.gutter.currentLine = line;
     [self.gutter setNeedsDisplay];
+    if (self.building) return;
+    self.status.text = [NSString stringWithFormat:@"Ln %ld, Col %ld     %@%@",
+                        (long)line, (long)col, self.issueChip.text ?: @"", self.dirty ? @"     ● 未保存" : @""];
+}
 
+- (void)updateStatus {
+    if (self.building) { [self updateCaret]; return; }
     NSUInteger errs = 0, warns = 0;
     for (NSDictionary *p in self.problems) {
         if ([p[@"sev"] isEqualToString:@"warning"]) warns++;
@@ -6237,13 +6321,12 @@ static NSTimer *gBuildLogTimer = nil;
     NSString *issueTxt = (errs || warns)
         ? [NSString stringWithFormat:@"%lu 个错误  %lu 个警告", (unsigned long)errs, (unsigned long)warns]
         : @"✓ 无问题";
-    self.status.text = [NSString stringWithFormat:@"Ln %ld, Col %ld     %@%@",
-                        (long)line, (long)col, issueTxt, self.dirty ? @"     ● 未保存" : @""];
+    self.issueChip.text = issueTxt;
+    [self updateCaret];
     self.status.textColor = errs ? XCErr() : XCDim();
     self.statusRight.text = [NSString stringWithFormat:@"%@    %@    UTF-8",
                              [self routeLabel], self.sdkLabel ?: @"SDK 自动"];
 
-    self.issueChip.text = issueTxt;
     self.issueChip.textColor = errs ? XCErr() : (warns ? XCWarn() : XCDim2());
     self.emptyView.hidden = (self.openFile != nil);
     self.gutter.hidden = (self.openFile == nil);
